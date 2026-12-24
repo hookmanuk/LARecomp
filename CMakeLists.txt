@@ -212,6 +212,8 @@ set(LARECOMP_SOURCES
     src/mc_engine/hooks/dev_options.cpp
     src/mc_engine/hooks/display_gamma.cpp
     src/mc_engine/hooks/camera.cpp
+    src/mc_engine/hooks/vr_camera.cpp
+    src/mc_engine/hooks/vr_input.cpp
     src/mc_engine/hooks/vehicle.cpp
     src/mc_engine/hooks/vehicle_records.cpp
     src/mc_engine/hooks/car_damage_texture.cpp

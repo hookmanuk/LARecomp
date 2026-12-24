@@ -14,6 +14,7 @@
 
 #include "temporal_backend.h"
 #include "upscale_modes.h"
+#include "vr/vr.h"
 
 
 
@@ -79,7 +80,21 @@ FsrPreset ReadPreset(bool once) {
 
 }  // namespace
 
+// VR fork: the share of the headset's own size (vr_resolution) and nothing else: the window's settings do not count.
+// Past the player's 3x: the headset asks for more (3692x3692 an eye is 3.85x), as an upscaler's output does.
+static RenderScaleChoice ChooseVrRenderScale(uint32_t width, uint32_t height) {
+  RenderScaleChoice c = ChooseRenderScale(0.0, false, FsrPreset::kCustom, width, height);
+  c.wanted = c.screen * larecomp::settings::vr_resolution.Get() / 100.0;
+  const double within = std::clamp(c.wanted, 0.5, double(kMaxRenderScale.n) / Scale::kDenominator);
+  c.limited = within != c.wanted;
+  c.scale = Scale{uint32_t(std::lround(within * Scale::kDenominator))};
+  return c;
+}
+
 RenderScaleChoice ChooseWantedRenderScale(uint32_t window_width, uint32_t window_height) {
+  if (mcla::vr::Running()) {
+    return ChooseVrRenderScale(window_width, window_height);
+  }
   return ChooseRenderScale(larecomp::settings::mcla_gpu_resolution_scale.Get(), larecomp::settings::mcla_gpu_fsr.Get(),
                            ReadPreset(/*once=*/true), window_width, window_height);
 }
@@ -152,7 +167,7 @@ RenderScaleChoice ChooseStartRenderScale(uint32_t window_width, uint32_t window_
   // Providers with a startup path use the screen's scale while their runtime probe is pending.
   // The temporal system restores the player's render scale at a frame boundary if the probe fails.
   const Upscaler upscaler = ReadUpscalerSettings().upscaler;
-  RenderScaleChoice c =
+  RenderScaleChoice c = mcla::vr::Running() ? ChooseVrRenderScale(window_width, window_height) :
       upscale_modes::HasStartupPath(upscaler)
           ? ChooseUpscalerOutputScale(asked, fsr, preset, window_width, window_height)
           : ChooseRenderScale(asked, fsr, preset, window_width, window_height);

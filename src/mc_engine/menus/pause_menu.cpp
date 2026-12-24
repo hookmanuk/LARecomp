@@ -88,6 +88,8 @@
 
 #include "mc_engine/sdk_access.h"
 #include "larecomp_guest.h"
+#include "vr/vr.h"
+#include "vr/vr_menu_rules.h"
 
 #if defined(LARECOMP_HAS_GPU)
 #include "gpu/car_shadow_map_rules.h"
@@ -1670,6 +1672,17 @@ const char* const kToneMapperVals[] = {"game", "gt7", "aces", "agx"};
 const char* const kToneMapperNames[] = {"GAME", "GT7", "ACES", "AGX"};
 #endif
 
+// VR fork: the headset's page, the first of SETTINGS while it runs.
+constexpr double kVrResolutionVals[] = {50, 60, 70, 80, 90, 100, 110, 125, 150};
+constexpr const char* kVrCapVals[] = {"1", "2", "3"};
+constexpr const char* kVrCapNames[] = {"OFF", "1/2", "1/3"};
+const ItemDef kVrItems[] = {
+    Action("PM_RxVrRecenter", mcla_menu::kActionVrRecenter),
+    Dbl("PM_RxVrResolution", "vr_resolution", "RESOLUTION: ", kVrResolutionVals,
+        int(sizeof(kVrResolutionVals) / sizeof(kVrResolutionVals[0])), "%.0f%%"),
+    Str("PM_RxVrCap", "vr_frame_cap", "FRAME RATE CAP: ", kVrCapVals, kVrCapNames, 3),
+};
+
 const ItemDef kVideoItems[] = {
     // The window mode and output resolution are live. Gamescope sets the size on Linux, where RESOLUTION is grey.
     Str("PM_RxDisplayMode", "fullscreen", "DISPLAY MODE: ", nullptr, nullptr, 0),
@@ -2371,6 +2384,8 @@ struct MenuDef {
     // and no button while the debug menu is locked (MenuLocked), so a locked game builds, lists and logs
     // nothing of it.
     bool debug_only = false;
+    // VR fork: the headset's page: no button on the SETTINGS tab without it.
+    bool vr_only = false;
 };
 
 // A menu of the hidden DEBUG menu while DebugMenuUnlocked() is false: it counts as empty (MenuRawCount),
@@ -2833,6 +2848,9 @@ const ItemDef& MenuItemAt(const MenuDef& md, int i) {
 }
 
 const MenuDef kMenus[] = {
+    {"PM_RxTabVr", "VR", "The headset's view, picture and rate.",
+     "RxVrMenu",
+     kVrItems, int(sizeof(kVrItems) / sizeof(kVrItems[0])), nullptr, false, nullptr, false, true},
     // The buttons of the SETTINGS tab: the recomp's own fixes first, then the
     // hubs, with the controller page after GAMEPLAY.
     {"PM_RxTabRecomp", "RECOMP SETTINGS", "Fixes and options added by the recomp.",
@@ -2999,6 +3017,7 @@ int MenuByKey(const char* menu_key) {
 // has no button of its own on the SETTINGS tab.
 bool MenuIsNested(int m) {
     if (kMenus[m].opened_by_code) return true;
+    if (kMenus[m].vr_only && !mcla::vr::Running()) return true;
     // A page of the locked DEBUG menu has no row that opens it (its hub is empty), but it must not turn
     // into a button of its own.
     if (MenuLocked(kMenus[m])) return true;
@@ -3096,6 +3115,15 @@ const char* ItemCvar(const ItemDef& it) {
 
 // A row without a matching disabled state is enabled.
 bool ItemEnabled(const ItemDef& it) {
+    // VR fork: what does nothing in the headset, or would break its picture.
+    if (mcla::vr::Running()) {
+        const char* setting = it.kind == ItemKind::kSubmenu || it.kind == ItemKind::kAction ? nullptr : it.cvar;
+        bool preset_row = false;
+#if defined(LARECOMP_HAS_GPU)
+        preset_row = setting && mcla::gpu::gfx_preset::IsCovered(setting);
+#endif
+        if (!mcla::vr::RowWorksInVr(it.key, setting ? setting : "", preset_row)) return false;
+    }
     if (const auto* state = ItemState(it)) return (*state)["enabled"].value_or(true);
     return true;
 }
@@ -3291,6 +3319,7 @@ std::string ItemRowLabel(const ItemDef& it) {
         case mcla_menu::kActionKeyboardPage: return "KEYBOARD AND MOUSE";
         case mcla_menu::kActionResetChaseCamera:
         case mcla_menu::kActionResetCockpitCamera: return "RESET";
+        case mcla_menu::kActionVrRecenter: return "RECENTER";
         }
         return "";
     }
@@ -3313,6 +3342,13 @@ std::string ItemRowLabel(const ItemDef& it) {
 
     if (it.kind == ItemKind::kCarbonBit && !CarbonHaveCar())
         return label + " (NO CAR)";
+    if (std::strcmp(it.key, "PM_RxVrResolution") == 0) {  // "RESOLUTION (3692X3692)": an eye's size
+        uint32_t width = 0, height = 0;
+        if (mcla::vr::EyeSize(width, height)) {
+            const double share = CvarGetDouble("vr_resolution") / 100.0;
+            label += " (" + std::to_string(std::lround(width * share)) + "X" + std::to_string(std::lround(height * share)) + ")";
+        }
+    }
     return label + suffix;
 }
 
@@ -3415,6 +3451,9 @@ void ApplyItem(const ItemDef& it, int dir) {
             // The DEBUG menu's own actions (debug_menu_pages.cpp). They write through the cvar
             // registry, so the page's rows follow once the menu syncs them (MenuFormAccept).
             mcla_menu::DebugActionRun(ActionId(it.nvals));
+            break;
+        case mcla_menu::kActionVrRecenter:
+            mcla::vr::Recenter();
             break;
         case mcla_menu::kActionKeyboardPage:
             break; // Opened with the form in MenuFormAccept.
@@ -4295,7 +4334,7 @@ void PauseMenuRestartGame() {
         return;
     }
     mcla::RequestGameRestart(*ui, [ui] {
-        ui->ShowMessage(rex::MessageType::kError, "LARecomp",
+        ui->ShowMessage(rex::MessageType::kError, "Midnight Club LA VR",
                         "Could not restart the game. Your session is still running. "
                         "Choose Restart Game to try again.");
     });

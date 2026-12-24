@@ -15,7 +15,12 @@
 #if defined(LARECOMP_HAS_FFX)
 #include "temporal_ffx.h"
 #endif
+#include "stereo.h"
 #include "vulkan_pipeline_cache.h"
+#if defined(LARECOMP_GPU_HAS_VULKAN)
+#include "vr/vr.h"
+#include "vr/vr_plume.h"
+#endif
 #include "windows_floor.h"
 #if defined(LARECOMP_GPU_HAS_VULKAN)
 #include "xess_sr_vulkan.h"
@@ -266,6 +271,11 @@ bool Device::Open(const Options& options) {
     dlss::BeforeDevice(ActiveBackend(), options.preferred_adapter);
   }
 
+#if defined(LARECOMP_GPU_HAS_VULKAN)
+  if (ActiveBackend() == Backend::kVulkan && options.game_session) {
+    mcla::vr::BeforeInterface();  // VR fork: what the headset's runtime needs of the instance and the device
+  }
+#endif
   interface_ = backend::CreateInterface();
   if (!interface_) {
     REXLOG_ERROR("[gpu] Plume could not create the {} interface", BackendName());
@@ -449,10 +459,20 @@ bool Device::Open(const Options& options) {
     }
   }
 #endif
+#if defined(LARECOMP_GPU_HAS_VULKAN)
+  if (options.game_session && ActiveBackend() == Backend::kVulkan) {
+    mcla::vr::AfterDevice(interface_.get(), device_.get());  // VR fork: the headset's session
+    stereo::g_on = mcla::vr::Running() && mcla::vr::StereoRequested();
+  }
+#endif
+  if (options.game_session) stereo::g_decided = true;
   return true;
 }
 
 void Device::Shutdown(const std::function<void(const char*)>& part) {
+#if defined(LARECOMP_GPU_HAS_VULKAN)
+  mcla::vr::BeforeDeviceShutdown();  // VR fork: the headset's thread and session use the device
+#endif
   {
     const std::lock_guard lock(output_state_mutex_);
     output_state_.reset();
@@ -947,6 +967,20 @@ Scale Device::AdmitLargeOutput(Scale requested, uint32_t present_width, uint32_t
 #else
   constexpr bool metal = false;
 #endif
+  // VR fork: past 3x with the memory for it: the headset asks for more than a 4K screen. The whole renderer holds about 6 GB at 3x,
+  // half of it growing with the pixels.
+  if (mcla::vr::Running() && requested.n > 60) {
+    const double grown = double(requested.n) / 60.0;
+    const uint64_t needs = uint64_t((3.0 + 3.0 * grown * grown) * 1.25 * 1024.0) << 20;
+    const uint64_t budget = QueryVideoMemory().budget;
+    if (budget >= needs) {
+      return requested;
+    }
+    static std::atomic<uint32_t> told{0};
+    if (told.exchange(requested.n) != requested.n) {
+      REXLOG_WARN("[gpu] VR: {}x wants about {} MiB of video memory and {} are free for the game: 3x", requested, needs >> 20, budget >> 20);
+    }
+  }
   requested = output_guard::BackendCeiling(requested, metal);
 #if defined(LARECOMP_GPU_HAS_METAL)
   if (metal && requested.n > 60) {

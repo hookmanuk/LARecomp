@@ -27,6 +27,7 @@
 #include "msaa_plan.h"
 #include "records.h"
 #include "render_scale.h"
+#include "stereo.h"
 #include "temporal_identities.h"
 #include "upscale_sizes.h"
 #include "xess_sr.h"
@@ -493,6 +494,9 @@ void EdramTargets::ReleaseViews(Target& t) {
   }
   frames_->Retire(std::move(t.sample_view));
   frames_->Retire(std::move(t.stencil_view));
+  for (auto& view : t.right_views) {
+    if (view) frames_->Retire(std::move(view));
+  }
 }
 
 bool EdramTargets::SampleSlots(Target& t, uint32_t* sample_slot, uint32_t* stencil_slot) {
@@ -508,11 +512,19 @@ bool EdramTargets::SampleSlots(Target& t, uint32_t* sample_slot, uint32_t* stenc
     // plane (R32_FLOAT_X8X24 / R24_UNORM_X8 on D3D12, the DEPTH aspect on Vulkan).
     plume::RenderTextureViewDesc desc = plume::RenderTextureViewDesc::Texture2D(t.format);
     desc.mipLevels = 1;
+    if (t.layers > 1) desc.arraySize = 1;
     t.sample_view = device_->CreateTextureView(*t.texture, desc, "edram shader view");
     if (!t.sample_view) {
       return false;
     }
-    t.sample_slot = heap_->AllocateTexture(*t.texture, *t.sample_view);
+    if (t.layers > 1) {
+      desc.arrayIndex = 1;
+      t.right_views[0] = device_->CreateTextureView(*t.texture, desc, "edram shader view, right eye");
+      if (!t.right_views[0]) return false;
+      t.sample_slot = heap_->AllocateTexturePair(*t.texture, *t.sample_view, *t.right_views[0]);
+    } else {
+      t.sample_slot = heap_->AllocateTexture(*t.texture, *t.sample_view);
+    }
     if (t.sample_slot == 0xFFFFFFFFu) {
       return false;
     }
@@ -521,11 +533,19 @@ bool EdramTargets::SampleSlots(Target& t, uint32_t* sample_slot, uint32_t* stenc
     plume::RenderTextureViewDesc desc = plume::RenderTextureViewDesc::Texture2D(t.format);
     desc.mipLevels = 1;
     desc.planeSlice = 1;
+    if (t.layers > 1) desc.arraySize = 1;
     t.stencil_view = device_->CreateTextureView(*t.texture, desc, "edram stencil view");
     if (!t.stencil_view) {
       return false;
     }
-    t.stencil_slot = heap_->AllocateTexture(*t.texture, *t.stencil_view);
+    if (t.layers > 1) {
+      desc.arrayIndex = 1;
+      t.right_views[1] = device_->CreateTextureView(*t.texture, desc, "edram stencil view, right eye");
+      if (!t.right_views[1]) return false;
+      t.stencil_slot = heap_->AllocateTexturePair(*t.texture, *t.stencil_view, *t.right_views[1]);
+    } else {
+      t.stencil_slot = heap_->AllocateTexture(*t.texture, *t.stencil_view);
+    }
     if (t.stencil_slot == 0xFFFFFFFFu) {
       return false;
     }
@@ -606,11 +626,13 @@ namespace {
 // the device cannot make it (logged by the device).
 std::unique_ptr<plume::RenderTexture> MakeTargetTexture(Device& device, const EdramKey& k,
                                                         const format::Mapping& m, Scale scale,
-                                                        uint32_t host_samples, uint32_t height) {
+                                                        uint32_t host_samples, uint32_t height,
+                                                        uint32_t layers) {
   plume::RenderTextureDesc desc = plume::RenderTextureDesc::Texture2D(
       scale.Edge(k.pitch), scale.Edge(height), 1, m.format,
       k.depth ? plume::RenderTextureFlag::DEPTH_TARGET : plume::RenderTextureFlag::RENDER_TARGET);
   desc.multisampling.sampleCount = plume::RenderSampleCounts(host_samples);
+  desc.arraySize = uint16_t(layers);
   const std::string name =
       std::format("edram {} {}@{} pitch {} {}x scale {} host {}x", k.depth ? "depth" : "colour",
                   m.guest_name, k.base_tiles, k.pitch, k.samples, scale, host_samples);
@@ -628,7 +650,7 @@ bool EdramTargets::Create(Target& target, uint32_t height) {
   }
   // The host texture: the guest's size at the target's scale.
   std::unique_ptr<plume::RenderTexture> texture =
-      MakeTargetTexture(*device_, k, m, target.scale, target.host_samples, height);
+      MakeTargetTexture(*device_, k, m, target.scale, target.host_samples, height, target.layers);
   if (!texture) {
     return false;
   }
@@ -640,6 +662,17 @@ bool EdramTargets::Create(Target& target, uint32_t height) {
   ++target.generation;
   ++change_serial_;
   return true;
+}
+
+uint32_t EdramTargets::LayersFor(const EdramKey& key, uint32_t size_bits) {
+  if (!stereo::On() || side_views::Classify(key, size_bits) != SideView::kNone) return 1;
+  return IsSceneKey(key) || IsScreenImage(size_bits) ? stereo::kLayers : 1;
+}
+
+uint32_t EdramTargets::LayersOf(const EdramKey& key, uint32_t size_bits) {
+  if (!stereo::On()) return 1;
+  const auto it = targets_.find(key);
+  return it != targets_.end() ? it->second->layers : LayersFor(key, size_bits);
 }
 
 bool EdramTargets::ClassifiesAsScreenImage(uint32_t size_bits) {
@@ -746,7 +779,7 @@ bool EdramTargets::Retarget(const RetargetChanges& changes,
                           : format::ColorTargetFormat(key.format);
     if (r.mapping.status == format::Status::kOk) {
       r.texture = MakeTargetTexture(*device_, key, r.mapping, wanted, wanted_samples,
-                                    target->height);
+                                    target->height, target->layers);
     }
     if (!r.texture) {
       // Asked again every few seconds by the caller: the first few are logged.
@@ -1020,6 +1053,7 @@ EdramTargets::Target* EdramTargets::Get(const EdramKey& key, uint32_t height, Sc
       target->msaa_follows = FollowsMsaaLevel(key, size_bits);
       target->host_samples = HostSamplesAt(key, target->msaa_follows, msaa_level_);
     }
+    target->layers = LayersFor(key, size_bits);
     bool made = Create(*target, wanted);
     // A side view too big for the card falls back one whole scale at a time (the class: the others
     // follow at the next frame boundary) rather than going without it.

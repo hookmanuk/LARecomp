@@ -80,7 +80,7 @@ using restart::HandoffStatus;
 using restart::kRestartFlag;
 
 [[noreturn]] void RejectRestart(const std::wstring& message) {
-  MessageBoxW(nullptr, message.c_str(), L"LARecomp", MB_OK | MB_ICONWARNING);
+  MessageBoxW(nullptr, message.c_str(), L"Midnight Club LA VR", MB_OK | MB_ICONWARNING);
   ExitProcess(1);
 }
 

@@ -3,6 +3,7 @@
 #include "cache_insert.h"
 #include "device.h"
 #include "gpu.h"
+#include "stereo.h"
 
 namespace mcla::gpu {
 
@@ -13,7 +14,7 @@ void EdramTargets::RecordOutputFailure(output_fallback::Kind kind) const {
 
 plume::RenderFramebuffer* EdramTargets::Framebuffer(Target* const* colors, uint32_t color_count, Target* depth,
                                                     const plume::RenderTexture* const* extras, uint32_t extra_count,
-                                                    uint32_t extras_generation) {
+                                                    uint32_t extras_generation, bool extras_layered) {
   // The pipeline key has four colour slots: the EDRAM colours and the extra images share them.
   const uint32_t colors_used = std::min(color_count, kMaxExtraColors);
   const uint32_t extras_used =
@@ -37,6 +38,11 @@ plume::RenderFramebuffer* EdramTargets::Framebuffer(Target* const* colors, uint3
   for (uint32_t i = 0; i < extras_used; ++i) attachments[attachment_count++] = extras[i];
   plume::RenderFramebufferDesc desc(attachments, attachment_count,
                                     depth ? depth->texture.get() : nullptr);
+  // VR fork: every attachment of a pass that draws both eyes has a layer for each (Scene checks a draw's).
+  bool layered = extras_used == 0 || extras_layered;
+  for (uint32_t i = 0; i < colors_used; ++i) layered &= colors[i]->layers == stereo::kLayers;
+  if (depth) layered &= depth->layers == stereo::kLayers;
+  if (layered) desc.viewMask = stereo::kViewMask;
   std::unique_ptr<plume::RenderFramebuffer> framebuffer =
       device_->CreateFramebuffer(desc, "edram framebuffer");
   if (!framebuffer) {

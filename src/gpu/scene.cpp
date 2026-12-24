@@ -85,6 +85,9 @@
 #include "shaderpack/variants/car_selfrefl.h"
 #include "spec_occlusion_rules.h"
 #include "side_views.h"
+#include "stereo.h"
+#include "vr/vr.h"
+#include "vr/vr_plume.h"
 #include "volumetrics.h"
 #include "sync_builds.h"
 #include "temporal.h"
@@ -465,6 +468,11 @@ bool InlineRectCoversScreen(const DrawView& view, const InputLayout& layout, boo
   return false;
 }
 
+// The UI's 3D objects (UiSqueezeOf).
+constexpr uint64_t kPauseCardVs = 0xC5D4645CF8A34EDCull;   // the card's 828-index frame
+constexpr uint64_t kPhoneMeshVs = 0x6137CE3EB560D293ull;   // the phone's two meshes
+constexpr uint64_t kPhoneScreenVs = 0xEFE38E9E73C08B45ull; // the phone's screen quad, after its meshes
+
 }  // namespace
 
 float Scene::UiSqueezeOf(const DrawView& view, const XenosState& state, const PipelineKey& key,
@@ -484,9 +492,6 @@ float Scene::UiSqueezeOf(const DrawView& view, const XenosState& state, const Pi
   // drawn. The phone drawn in a frame without the card (free roam) is drawn.
   //
   //
-  constexpr uint64_t kPauseCardVs = 0xC5D4645CF8A34EDCull;   // the card's 828-index frame
-  constexpr uint64_t kPhoneMeshVs = 0x6137CE3EB560D293ull;   // the phone's two meshes
-  constexpr uint64_t kPhoneScreenVs = 0xEFE38E9E73C08B45ull; // the phone's screen quad, after its meshes
   bool phone = false;
   if (view.record().kind != DrawKind::kInline) {
     const uint64_t vs = view.record().vs_identity;
@@ -598,6 +603,65 @@ float Scene::UiSqueezeOf(const DrawView& view, const XenosState& state, const Pi
   }
   ui_after_phone_mesh_ = false;
   return float(fraction);
+}
+
+void Scene::PutUiModelInGameView(const ConstantBanks::Banks& banks, PreparedDraw& d) {
+  mcla::vr::FrameView view;
+  if (!mcla::vr::FrameViewOf(vr_frame_, view)) {
+    return;
+  }
+  float m[4][4];  // object to clip space, row vectors
+  for (uint32_t i = 0; i < 16; ++i) {
+    const uint32_t bits = LoadBe32(banks.vs.data() + (8 * 4 + i) * 4);
+    std::memcpy(&m[i / 4][i % 4], &bits, 4);
+  }
+  float xx = 0.0f, yy = 0.0f, zw = 0.0f, ww = 0.0f;
+  for (uint32_t r = 0; r < 3; ++r) {
+    xx += m[r][0] * m[r][0];
+    yy += m[r][1] * m[r][1];
+    zw += m[r][2] * m[r][3];
+    ww += m[r][3] * m[r][3];
+  }
+  if (!(xx > 0.0f && yy > 0.0f && ww > 0.0f)) {
+    return;
+  }
+  // Drawn with the headset's field of view, or with a camera of its own (the phone's), which stays?
+  const float half_width = std::sqrt(ww / xx), half_height = std::sqrt(ww / yy);
+  const bool headset = std::abs(half_width / view.tangents[1] - 1.0f) < 0.03f &&
+                       std::abs(half_height / view.tangents[2] - 1.0f) < 0.03f;
+  if (!ui_model_logged_) {
+    ui_model_logged_ = true;
+    REXLOG_INFO("VR: a 3D object of the UI drawn with a view of {:.3f} x {:.3f} (the headset's {:.3f} x {:.3f}, the game's "
+                "{:.3f} x {:.3f}): {}", half_width, half_height, view.tangents[1], view.tangents[2], view.game_tangents[0],
+                view.game_tangents[1], headset ? "put in the game's" : "left as it is");
+  }
+  if (!headset) {
+    return;
+  }
+  const UploadSpan span = upload_->Allocate(slot_, guest::kConstantBankBytes, kConstantAlignment);
+  if (!span) {
+    return;
+  }
+  // Clip space back to the head's space, by the head's pose to the game camera's, and through the game's projection. The
+  // depth keeps the draw's own near and far: z = a * view z + b.
+  const float a = -zw / ww, b = m[3][2] + a * m[3][3];
+  const float scale = float(larecomp::settings::mcla_vr_world_scale.Get());
+  float out[4][4];
+  for (uint32_t r = 0; r < 4; ++r) {
+    const float h = r == 3 ? 1.0f : 0.0f;
+    const float head[3] = {m[r][0] * view.tangents[1], m[r][1] * view.tangents[2], -m[r][3]};
+    float eye[3];
+    for (uint32_t c = 0; c < 3; ++c) {
+      eye[c] = head[0] * view.pose[c] + head[1] * view.pose[4 + c] + head[2] * view.pose[8 + c] + h * scale * view.pose[12 + c];
+    }
+    out[r][0] = eye[0] / view.game_tangents[0];
+    out[r][1] = eye[1] / view.game_tangents[1];
+    out[r][2] = a * eye[2] + b * h;
+    out[r][3] = -eye[2];
+  }
+  SwapBankToHost(banks.vs.data(), span.cpu);
+  std::memcpy(span.cpu + 8 * 16, out, sizeof(out));
+  d.vs_constants = span;
 }
 
 void Scene::OnUiMessage(uint32_t bucket) {
@@ -1764,7 +1828,7 @@ void Scene::OnDraw(const uint8_t* payload, plume::RenderCommandList* list, bool 
       if (consumers && local_shadow_ && local_shadow_->wants_draws()) {
         NoteLocalShadow(banks, last_shared_, d);
       }
-      if (d.ui_layer != FrameLayers::DrawAction::kNone) {
+      if (d.ui_layer == FrameLayers::DrawAction::kStart || d.ui_layer == FrameLayers::DrawAction::kEnd) {
         UiLayersBeforeDraw(d.ui_layer, list);
       }
       bool empty = false;
@@ -2083,13 +2147,42 @@ Scene::Skip Scene::Prepare(const DrawView& view, const ConstantBanks::Banks& ban
   d.scene = target_scale.scene;
   // The pipeline rasterizes at the targets' host samples.
   d.key.sample_count = host_samples;
+  d.key.raster &= ~stereo::kPipelineRasterBit;  // VR fork: both eyes at once
+  // The mirrors' rear view is one picture, seen from the head (no eye shift: that goes by this bit too).
+  if (target_scale.layers == stereo::kLayers && !mirror_redirect) d.key.raster |= stereo::kPipelineRasterBit;
   // The memo above keeps the packed word. The draw target supplies the actual scale.
   // CHECK: at 1x compare the two bloom paths bit for bit on both APIs.
   d.key.ps_variant = variant_wait::BloomWord(d.key.ps_variant, scale.unit(), skip_identity_bloom_);
   // The UI layer split (frame_layers.h): a draw into the UI target after the composite marker
   // gets the alpha blend that collects coverage, in the key only (the memo above keeps the game's).
   if (layers_ && layers_->ui_phase() && d.key.color_count != 0) {
-    d.ui_layer = layers_->ClassifyDraw(ColorEdramKey(s, 0), host_samples, r.ps_identity, d.key);
+    // VR fork: with the HUD on a layer of its own in the headset, a marker the game puts over a car (ui_world_) and a
+    // fade or a tint over the whole screen stay in the scene: on the HUD's panel they would be in the wrong place, or
+    // darken the panel alone.
+    bool to_scene = false;
+    uint32_t vr_scene_reason = 0;
+    if (stereo::On()) {
+      uint32_t screen_width = 0, screen_height = 0;
+      const char* space = "";
+      // What the world draws after the scene is composed (an airplane: from a vertex buffer, depth tested, not written).
+      const bool ui_model = r.vs_identity == kPauseCardVs || r.vs_identity == kPhoneMeshVs || r.vs_identity == kPhoneScreenVs;
+      const bool world_model = r.kind != DrawKind::kInline && !s.depth_control.z_write_enable && !ui_model;
+      to_scene = ui_world_ || world_model ||
+                 (d.input_layout && edram_->GuestScreen(&screen_width, &screen_height, /*quiet=*/true) &&
+                  InlineRectCoversScreen(view, *d.input_layout, d.primitive.conversion == PrimitiveConversion::kRectList,
+                                         screen_width, screen_height, &space));
+      vr_scene_reason = ui_world_ ? 0 : world_model ? 1 : 2;
+    }
+    d.ui_layer = layers_->ClassifyDraw(ColorEdramKey(s, 0), host_samples, r.ps_identity, d.key, to_scene);
+    if (d.ui_layer == FrameLayers::DrawAction::kScene) {
+      static bool said[3] = {};  // one line for each kind: that the redirect ran at all
+      if (!std::exchange(said[vr_scene_reason], true)) {
+        constexpr const char* kWhat[3] = {"a marker over a thing of the world", "a model of the world drawn after the composite",
+                                          "a fade or a tint over the whole screen"};
+        REXLOG_INFO("[gpu] VR: {} is drawn into the scene, not on the HUD's panel (said once)",
+                    kWhat[vr_scene_reason]);
+      }
+    }
   }
   // The UI sharpening (ui_sharp.h): a UI draw (after the composite marker, into one of the menus' render-to-texture views, or an inline
   // draw of a frame that has no scene) that magnifies the console's bitmaps through a bilinear fetch takes the variant of its pixel
@@ -2595,6 +2688,29 @@ Scene::Skip Scene::Prepare(const DrawView& view, const ConstantBanks::Banks& ban
         ihash, r.inline_stride, vsregs, bank_dump, fetches);
   }
   shared.reserved_v7[0] = 0.0f;
+  // VR fork (shaderpack/stereo_transform.h): how far the right eye's picture of this draw is moved, in clip space (the
+  // left eye's the other way). The main and reflection cameras are perspective: the world-view-projection's (c8-c11, row
+  // vectors) w column is not 0, 0, 0, 1. Full-screen passes, the HUD and shadow maps stay put.
+  shared.reserved_v7[1] = 0.0f;
+  const bool ui_model = stereo::On() && layers_ && layers_->ui_phase() && ui_phase_ && !ui_world_ &&
+                        r.kind != DrawKind::kInline && d.key.color_count != 0 &&
+                        (s.depth_control.z_write_enable || r.vs_identity == kPauseCardVs || r.vs_identity == kPhoneMeshVs ||
+                         r.vs_identity == kPhoneScreenVs);
+  if (d.key.raster & stereo::kPipelineRasterBit) {
+    float w[4];
+    for (uint32_t i = 0; i < 4; ++i) {
+      const uint32_t bits = LoadBe32(banks.vs.data() + ((8 + i) * 4 + 3) * 4);
+      std::memcpy(&w[i], &bits, 4);
+    }
+    if (std::abs(w[0]) + std::abs(w[1]) + std::abs(w[2]) > 1e-4f || std::abs(w[3] - 1.0f) > 1e-4f) {
+      if (ui_model) {
+        // On the HUD's panel: the same picture for both eyes.
+      } else {
+        shared.reserved_v7[1] = mcla::vr::EyeShiftOf(1);
+        ++eye_draws_;
+      }
+    }
+  }
   if (d.ps && (d.ps->flags & larecomp::shaderpack::kFlagPuddleMask) && (ps_fetch_mask & (1u << 3))) {
     const auto puddle_start = Clock::now();
     if (!last_fetch_[3] || !last_fetch_[3]->is_texture) {
@@ -2619,6 +2735,9 @@ Scene::Skip Scene::Prepare(const DrawView& view, const ConstantBanks::Banks& ban
   }
   if (!UploadConstants(r.device, r.ps_identity, banks, shared, d)) {
     return Skip::kUpload;
+  }
+  if (ui_model) {
+    PutUiModelInGameView(banks, d);
   }
   if (cut_blur_pending_ && r.ps_identity == temporal::kAnchorPs && r.vs_identity == temporal::kAnchorVs) {
     NeutralizeAnchorBlur(banks, d);
@@ -3044,7 +3163,7 @@ void Scene::ApplyFetch(const FetchMemo& m, uint32_t slot, SharedConstants& sc) {
       sc.texture_cube[slot] = m.texture;
       break;
     default:  // k1D (refused by the cache: the 2D null), k2DOrStacked
-      sc.texture_2d[slot] = m.texture;
+      sc.texture_2d[slot] = stereo::GuestTextureIndex(m.texture);  // VR fork: a texture with a picture for each eye
       break;
   }
 }
@@ -4047,6 +4166,18 @@ Scene::Skip Scene::Record(PreparedDraw& d, const DrawRecord& r, plume::RenderCom
   for (uint32_t i = 0; i < d.key.color_count; ++i) {
     samples_agree &= colors[i]->host_samples == d.key.sample_count;
   }
+  // VR fork (stereo.h): and the same layers, those the pipeline was made for.
+  if (stereo::On()) {
+    const uint32_t layers = (d.key.raster & stereo::kPipelineRasterBit) ? stereo::kLayers : 1;
+    bool layers_agree = !depth || depth->layers == layers;
+    for (uint32_t i = 0; i < d.key.color_count; ++i) layers_agree &= colors[i]->layers == layers;
+    if (!layers_agree) {
+      *detail = std::format("targets of one eye and of both (pitch {}): {}, {}, pipeline {}", pitch,
+                            d.key.color_count ? DescribeEdramKey(colors[0]->key) : std::string("no colour"),
+                            depth ? DescribeEdramKey(depth->key) : std::string("no depth"), layers);
+      return Skip::kTarget;
+    }
+  }
   if (!samples_agree) {
     const EdramTargets::Target* first = d.key.color_count ? colors[0] : depth;
     *detail = std::format("targets of different host samples (pitch {}): {} with {}, {} with {}, "
@@ -4114,6 +4245,16 @@ Scene::Skip Scene::Record(PreparedDraw& d, const DrawRecord& r, plume::RenderCom
     m.depth = depth;
     m.height = target_height;
     m.framebuffer = framebuffer;
+  }
+  if (d.ui_layer == FrameLayers::DrawAction::kScene) {  // VR fork: into the scene kept aside, not the HUD's layer
+    if (plume::RenderFramebuffer* scene = layers_->SceneFramebuffer(list, depth)) {
+      framebuffer = scene;
+    } else {
+      static bool said = false;
+      if (!std::exchange(said, true)) {
+        REXLOG_WARN("[gpu] VR: no framebuffer of the scene for a draw that belongs to it: it stays on the HUD's panel (said once)");
+      }
+    }
   }
   if (pass_timing_ && pass_timing_->records_labels()) {
     const bool sun_depth = depth && depth->side_view == SideView::kShadow && d.key.color_count == 0;
@@ -5631,6 +5772,8 @@ void Scene::OnPresent() {
     }
   }
   last_frame_had_scene_ = scene_marker_seen_;
+  last_frame_eye_draws_ = eye_draws_;
+  eye_draws_ = 0;
   scene_marker_seen_ = false;
   ui_phase_ = false;
   ui_world_ = false;

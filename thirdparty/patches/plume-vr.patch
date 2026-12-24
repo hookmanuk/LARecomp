@@ -1,0 +1,323 @@
+From 6bb1bc81470cbbb0de60c30423b7c1695f8b2fab Mon Sep 17 00:00:00 2001
+From: hookmanuk <matt@hookman.co.uk>
+Date: Thu, 29 Oct 2026 08:18:57 +0000
+Subject: [PATCH 1/2] Vulkan: VR hooks (VulkanVrHooks): extra instance/device
+ extensions, multiview and timeline semaphore features, a native graphics
+ queue kept for an OpenXR runtime
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plume_vulkan.cpp | 43 +++++++++++++++++++++++++++++++++++++++++++
+ plume_vulkan.h   | 14 ++++++++++++++
+ 2 files changed, 57 insertions(+)
+
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index 9f52b8c..a7e1ed8 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -132,6 +132,12 @@ namespace plume {
+ #   endif
+     };
+ 
++    // VR fork (plume_vulkan.h).
++    VulkanVrHooks &vulkanVrHooks() {
++        static VulkanVrHooks hooks;
++        return hooks;
++    }
++
+     // Common functions.
+ 
+     static uint32_t roundUp(uint32_t value, uint32_t powerOf2Alignment) {
+@@ -4087,6 +4093,9 @@ namespace plume {
+         uint32_t queueIndex = 0;
+         uint32_t lowestCount = UINT_MAX;
+         for (uint32_t i = 0; i < queues.size(); i++) {
++            if (i == reserved) {  // VR fork: the headset's
++                continue;
++            }
+             uint32_t virtualQueueCount = uint32_t(queues[i].virtualQueues.size());
+             if (virtualQueueCount < lowestCount) {
+                 queueIndex = i;
+@@ -4621,6 +4630,11 @@ namespace plume {
+                 queueCreateInfo.pQueuePriorities = queuePriorities.data();
+                 queueCreateInfos.emplace_back(queueCreateInfo);
+                 queueFamilies[i].queues.resize(queueCreateInfo.queueCount);
++                // VR fork: the headset's own native queue, the last of the direct family's.
++                if (vulkanVrHooks().reserveDirectQueue && i == queueFamilyIndices[toFamilyIndex(RenderCommandListType::DIRECT)] &&
++                    queueCreateInfo.queueCount > 1) {
++                    queueFamilies[i].reserved = queueCreateInfo.queueCount - 1;
++                }
+             }
+         }
+ 
+@@ -4633,6 +4647,31 @@ namespace plume {
+             enabledExtensions.push_back(extension.c_str());
+         }
+ 
++        // VR fork: the headset runtime's device extensions and features.
++        std::vector<std::string> vrDeviceExtensions;
++        if (vulkanVrHooks().deviceExtensions) {
++            vrDeviceExtensions = vulkanVrHooks().deviceExtensions(renderInterface->instance, physicalDevice);
++        }
++        for (const std::string &extension : vrDeviceExtensions) {
++            const bool already = std::any_of(enabledExtensions.begin(), enabledExtensions.end(),
++                                             [&](const char *e) { return extension == e; });
++            if (!already) {
++                enabledExtensions.push_back(extension.c_str());
++            }
++        }
++        VkPhysicalDeviceMultiviewFeatures vrMultiviewFeatures = {};
++        VkPhysicalDeviceTimelineSemaphoreFeatures vrTimelineFeatures = {};
++        if (vulkanVrHooks().features) {
++            vrMultiviewFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES;
++            vrMultiviewFeatures.multiview = VK_TRUE;
++            vrMultiviewFeatures.pNext = createDeviceChain;
++            createDeviceChain = &vrMultiviewFeatures;
++            vrTimelineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
++            vrTimelineFeatures.timelineSemaphore = VK_TRUE;
++            vrTimelineFeatures.pNext = createDeviceChain;
++            createDeviceChain = &vrTimelineFeatures;
++        }
++
+         VkDeviceCreateInfo createInfo = {};
+         createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+         createInfo.pNext = createDeviceChain;
+@@ -5262,6 +5301,10 @@ namespace plume {
+         }
+ #   endif
+ 
++        for (const std::string &extension : vulkanVrHooks().instanceExtensions) {  // VR fork
++            requiredExtensions.insert(extension);
++        }
++
+         std::unordered_set<std::string> missingRequiredExtensions = requiredExtensions;
+         for (uint32_t i = 0; i < extensionCount; i++) {
+             const std::string extensionName(availableExtensions[i].extensionName);
+diff --git a/plume_vulkan.h b/plume_vulkan.h
+index 062fb98..8099767 100644
+--- a/plume_vulkan.h
++++ b/plume_vulkan.h
+@@ -9,7 +9,10 @@
+ 
+ #include "plume_render_interface.h"
+ 
++#include <functional>
+ #include <mutex>
++#include <string>
++#include <vector>
+ #include <set>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -42,6 +45,16 @@
+ #endif
+ 
+ namespace plume {
++    // VR fork: what an OpenXR runtime needs of the Vulkan objects plume makes, set before the interface is made
++    // (VulkanVrHooks()): its instance and device extensions, the multiview and timeline semaphore features, and a
++    // native queue of the graphics family kept for the headset (plume's own queues are spread over the others).
++    struct VulkanVrHooks {
++        std::vector<std::string> instanceExtensions;
++        std::function<std::vector<std::string>(VkInstance, VkPhysicalDevice)> deviceExtensions;
++        bool features = false;            // multiview and timeline semaphores
++        bool reserveDirectQueue = false;  // the direct family's last native queue left out of plume's
++    };
++    VulkanVrHooks &vulkanVrHooks();
+     struct VulkanCommandQueue;
+     struct VulkanDevice;
+     struct VulkanInterface;
+@@ -426,6 +439,7 @@ namespace plume {
+ 
+     struct VulkanQueueFamily {
+         std::vector<VulkanQueue> queues;
++        uint32_t reserved = UINT32_MAX;  // VR fork: a native queue kept for the headset (VulkanVrHooks)
+ 
+         void add(VulkanCommandQueue *virtualQueue);
+         void remove(VulkanCommandQueue *virtualQueue);
+-- 
+2.49.0.windows.1
+
+
+From 75ac0026f55e42677b2ba51d01f58b95ad813429 Mon Sep 17 00:00:00 2001
+From: hookmanuk <matt@hookman.co.uk>
+Date: Thu, 29 Oct 2026 08:56:06 +0000
+Subject: [PATCH 2/2] Vulkan: multiview (view masks on framebuffers and
+ pipelines, chained into every render pass), forced array views, copies of
+ every layer between textures of the same layer count
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plume_render_interface_types.h |  6 +++++
+ plume_vulkan.cpp               | 41 +++++++++++++++++++++++++++++-----
+ plume_vulkan.h                 |  3 ++-
+ 3 files changed, 43 insertions(+), 7 deletions(-)
+
+diff --git a/plume_render_interface_types.h b/plume_render_interface_types.h
+index ccafea9..462359f 100644
+--- a/plume_render_interface_types.h
++++ b/plume_render_interface_types.h
+@@ -1079,6 +1079,8 @@ namespace plume {
+         // X24_TYPELESS_G8_UINT, the stencil in G; Vulkan: the STENCIL aspect, in R;
+         // Metal: X32_Stencil8 / X24_Stencil8).
+         uint32_t planeSlice = 0;
++        // VR fork: a 2D view of an array type even with one layer (a shader declaring the texture an array).
++        bool forceArray = false;
+ 
+         RenderTextureViewDesc() = default;
+ 
+@@ -1393,6 +1395,8 @@ namespace plume {
+         uint32_t inputElementsCount = 0;
+         const RenderSpecConstant *specConstants = nullptr;
+         uint32_t specConstantsCount = 0;
++        // VR fork: multiview, the view mask of the passes it draws in (RenderFramebufferDesc::viewMask).
++        uint32_t viewMask = 0;
+     };
+ 
+     struct RenderRaytracingPipelineLibrarySymbol {
+@@ -1709,6 +1713,8 @@ namespace plume {
+         const RenderTexture *depthAttachment = nullptr;
+         const RenderTextureView *depthAttachmentView = nullptr;
+         bool depthAttachmentReadOnly = false;
++        // VR fork: multiview, the views drawn by each draw (0: off; 0b11: two, the attachments' first two layers).
++        uint32_t viewMask = 0;
+ 
+         RenderFramebufferDesc() = default;
+ 
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+index a7e1ed8..11ca22d 100644
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -138,6 +138,21 @@ namespace plume {
+         return hooks;
+     }
+ 
++    // VR fork: multiview, the view mask (and the same correlation) chained into a render pass's creation.
++    static void chainMultiview(VkRenderPassCreateInfo &passInfo, VkRenderPassMultiviewCreateInfo &multiview, const uint32_t &viewMask) {
++        if (viewMask == 0) {
++            return;
++        }
++        multiview = {};
++        multiview.sType = VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO;
++        multiview.subpassCount = 1;
++        multiview.pViewMasks = &viewMask;
++        multiview.correlationMaskCount = 1;
++        multiview.pCorrelationMasks = &viewMask;
++        multiview.pNext = passInfo.pNext;
++        passInfo.pNext = &multiview;
++    }
++
+     // Common functions.
+ 
+     static uint32_t roundUp(uint32_t value, uint32_t powerOf2Alignment) {
+@@ -1175,6 +1190,9 @@ namespace plume {
+         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+         viewInfo.image = texture->vk;
+         viewInfo.viewType = toImageViewType(desc.dimension, arraySize);
++        if (desc.forceArray && (desc.dimension == RenderTextureViewDimension::TEXTURE_2D)) {  // VR fork
++            viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
++        }
+         viewInfo.format = toVk(desc.format);
+         viewInfo.components.r = toVk(desc.componentMapping.r);
+         viewInfo.components.g = toVk(desc.componentMapping.g);
+@@ -1724,7 +1742,7 @@ namespace plume {
+             renderTargetFormats[i] = toVk(desc.renderTargetFormat[i]);
+         }
+ 
+-        renderPass = createRenderPass(device, renderTargetFormats.data(), desc.renderTargetCount, toVk(desc.depthTargetFormat), VkSampleCountFlagBits(desc.multisampling.sampleCount), creationResult);
++        renderPass = createRenderPass(device, renderTargetFormats.data(), desc.renderTargetCount, toVk(desc.depthTargetFormat), VkSampleCountFlagBits(desc.multisampling.sampleCount), creationResult, desc.viewMask);
+         if (renderPass == VK_NULL_HANDLE) {
+             return;
+         }
+@@ -1771,7 +1789,7 @@ namespace plume {
+         return RenderPipelineProgram();
+     }
+ 
+-    VkRenderPass VulkanGraphicsPipeline::createRenderPass(VulkanDevice *device, const VkFormat *renderTargetFormat, uint32_t renderTargetCount, VkFormat depthTargetFormat, VkSampleCountFlagBits sampleCount, VkResult &result) {
++    VkRenderPass VulkanGraphicsPipeline::createRenderPass(VulkanDevice *device, const VkFormat *renderTargetFormat, uint32_t renderTargetCount, VkFormat depthTargetFormat, VkSampleCountFlagBits sampleCount, VkResult &result, uint32_t viewMask) {
+         VkRenderPass renderPass = VK_NULL_HANDLE;
+         VkSubpassDescription subpass = {};
+         VkAttachmentReference depthReference = {};
+@@ -1825,6 +1843,8 @@ namespace plume {
+         passInfo.attachmentCount = uint32_t(attachments.size());
+         passInfo.pSubpasses = &subpass;
+         passInfo.subpassCount = 1;
++        VkRenderPassMultiviewCreateInfo multiview;
++        chainMultiview(passInfo, multiview, viewMask);
+ 
+         result = vkCreateRenderPass(device->vk, &passInfo, nullptr, &renderPass);
+         if (result == VK_SUCCESS) {
+@@ -2712,6 +2732,7 @@ namespace plume {
+ 
+         this->device = device;
+         depthAttachmentReadOnly = desc.depthAttachmentReadOnly;
++        viewMask = desc.viewMask;
+ 
+         VkResult res;
+         std::vector<VkAttachmentDescription> attachments;
+@@ -2824,6 +2845,8 @@ namespace plume {
+         passInfo.attachmentCount = uint32_t(attachments.size());
+         passInfo.pSubpasses = &subpass;
+         passInfo.subpassCount = 1;
++        VkRenderPassMultiviewCreateInfo multiview;
++        chainMultiview(passInfo, multiview, viewMask);
+ 
+         res = vkCreateRenderPass(device->vk, &passInfo, nullptr, &renderPass);
+         if (res != VK_SUCCESS) {
+@@ -3510,12 +3533,16 @@ namespace plume {
+             };
+             VkImageCopy imageCopy = {};
+             imageCopy.srcSubresource.aspectMask = planeAspect(srcTexture, srcLocation);
++            // VR fork: between textures of the same layers from the first, every layer (a stereo copy).
++            const uint32_t copiedLayers = (vulkanVrHooks().features && srcLocation.subresource.arrayIndex == 0 && dstLocation.subresource.arrayIndex == 0 &&
++                                           srcTexture->desc.arraySize == dstTexture->desc.arraySize &&
++                                           srcTexture->desc.dimension != RenderTextureDimension::TEXTURE_3D) ? srcTexture->desc.arraySize : 1;
+             imageCopy.srcSubresource.baseArrayLayer = srcLocation.subresource.arrayIndex;
+-            imageCopy.srcSubresource.layerCount = 1;
++            imageCopy.srcSubresource.layerCount = copiedLayers;
+             imageCopy.srcSubresource.mipLevel = srcLocation.subresource.mipLevel;
+             imageCopy.dstSubresource.aspectMask = planeAspect(dstTexture, dstLocation);
+             imageCopy.dstSubresource.baseArrayLayer = dstLocation.subresource.arrayIndex;
+-            imageCopy.dstSubresource.layerCount = 1;
++            imageCopy.dstSubresource.layerCount = copiedLayers;
+             imageCopy.dstSubresource.mipLevel = dstLocation.subresource.mipLevel;
+             imageCopy.dstOffset.x = dstX;
+             imageCopy.dstOffset.y = dstY;
+@@ -3572,11 +3599,13 @@ namespace plume {
+         VkImageLayout dstLayout = toImageLayout(dst->textureLayout);
+         VkImageCopy imageCopy = {};
+         imageCopy.srcSubresource.aspectMask = toAspectFlags(src->desc.format, src->desc.flags);
++        // VR fork: textures of the same layer count, every layer (a stereo copy).
++        const uint32_t copiedLayers = (vulkanVrHooks().features && src->desc.arraySize == dst->desc.arraySize && src->desc.dimension != RenderTextureDimension::TEXTURE_3D) ? src->desc.arraySize : 1;
+         imageCopy.srcSubresource.baseArrayLayer = 0;
+-        imageCopy.srcSubresource.layerCount = 1;
++        imageCopy.srcSubresource.layerCount = copiedLayers;
+         imageCopy.dstSubresource.aspectMask = toAspectFlags(dst->desc.format, dst->desc.flags);
+         imageCopy.dstSubresource.baseArrayLayer = 0;
+-        imageCopy.dstSubresource.layerCount = 1;
++        imageCopy.dstSubresource.layerCount = copiedLayers;
+         imageCopy.extent.width = uint32_t(dst->desc.width);
+         imageCopy.extent.height = dst->desc.height;
+         imageCopy.extent.depth = dst->desc.depth;
+diff --git a/plume_vulkan.h b/plume_vulkan.h
+index 8099767..b2859bf 100644
+--- a/plume_vulkan.h
++++ b/plume_vulkan.h
+@@ -212,7 +212,7 @@ namespace plume {
+         ~VulkanGraphicsPipeline() override;
+         void setName(const std::string &name) override;
+         RenderPipelineProgram getProgram(const std::string &name) const override;
+-        static VkRenderPass createRenderPass(VulkanDevice *device, const VkFormat *renderTargetFormat, uint32_t renderTargetCount, VkFormat depthTargetFormat, VkSampleCountFlagBits sampleCount, VkResult &result);
++        static VkRenderPass createRenderPass(VulkanDevice *device, const VkFormat *renderTargetFormat, uint32_t renderTargetCount, VkFormat depthTargetFormat, VkSampleCountFlagBits sampleCount, VkResult &result, uint32_t viewMask = 0);
+     };
+ 
+     struct VulkanRaytracingPipeline : VulkanPipeline {
+@@ -305,6 +305,7 @@ namespace plume {
+         bool depthAttachmentReadOnly = false;
+         uint32_t width = 0;
+         uint32_t height = 0;
++        uint32_t viewMask = 0;  // VR fork: multiview
+ 
+         VulkanFramebuffer(VulkanDevice *device, const RenderFramebufferDesc &desc);
+         ~VulkanFramebuffer() override;
+-- 
+2.49.0.windows.1
+

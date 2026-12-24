@@ -290,6 +290,10 @@ class ShaderStore {
   static std::filesystem::path DefaultPackFolder();
   // Where a build of the packs writes: the cvar shader_pack_dir when it is set, else
   // `configured` when it is not empty, else DefaultPackFolder().
+  // VR fork: whether the packs wanted are those that draw both eyes (stereo.h; before the device is made: whether VR is
+  // asked for), and `folder` or the folder in it that holds them.
+  static bool StereoPacks();
+  static std::filesystem::path StereoFolder(const std::filesystem::path& folder);
   static std::filesystem::path BuildFolder(const std::filesystem::path& configured);
 
   // Any thread. False while the store is pending.

@@ -3,6 +3,7 @@
 // Nothing here has been compiled or run (the header says what each piece is for; every CHECK: is a point only a build and a run can settle).
 
 #include "gfx_preset_apply.h"
+#include "vr/vr.h"
 
 #include <algorithm>
 #include <iterator>
@@ -232,6 +233,9 @@ bool Persist(Preset preset) {
 }
 
 bool NoteRowWrite(std::string_view cvar) {
+  // VR fork: the rows that work in the headset are not held; the others stay held off, whatever row was written (dropping
+  // the session preset here put every effect of the player's own CUSTOM into the headset).
+  if (mcla::vr::Running()) return false;
   if (t_writing > 0 || !IsCovered(cvar)) return false;
   const std::lock_guard<std::recursive_mutex> lock(g_mutex);
   if (!g_started) return false;

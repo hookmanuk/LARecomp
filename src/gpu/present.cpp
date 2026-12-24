@@ -216,6 +216,8 @@ void PresentPass::UseOutput(bool hdr) {
 }
 
 void PresentPass::Shutdown() {
+  stereo_pipeline_.reset();
+  stereo_shader_.reset();
   // The background build's job names the shaders below: it ends first.
   fsr_build_.Join();
   fsr_made_ = FsrMade{};
@@ -574,6 +576,24 @@ void PresentPass::Draw(plume::RenderCommandList* list, uint32_t width, uint32_t 
       list->drawInstanced(3, 1, 0, 0);
     }
   }
+  ++stats_.drawn;
+}
+
+void PresentPass::DrawStereo(plume::RenderCommandList* list, uint32_t width, uint32_t height) {
+  if (!stereo_pipeline_) {
+    const HostShaderBlob blob = PresentStereoPixelShader();
+    stereo_shader_ = passes_->CreateShader(blob.data, blob.size, blob.name);
+    if (stereo_shader_) {
+      stereo_pipeline_ = passes_->CreateStereoPipeline(*stereo_shader_, plume::RenderFormat::R8G8B8A8_UNORM,
+                                                       "present front buffer (both eyes)");
+    }
+  }
+  if (!stereo_pipeline_ || !source_ready_ || source_width_ == 0 || source_height_ == 0) {
+    return;
+  }
+  RecordFitted(list, stereo_pipeline_.get(), source_slot_, source_width_, source_height_,
+               FitOf(source_width_, source_height_, width, height, display_aspect_, frame_aspect_), source_gap_,
+               DitherLsb());
   ++stats_.drawn;
 }
 

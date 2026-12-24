@@ -245,6 +245,8 @@ class OverlayRenderer {
   // (uploads recorded on `list`), frees dead ones the retained frame no longer
   // uses, and retains the newest frame.
   void Prepare(plume::RenderCommandList* list, uint32_t slot);
+  // Whether Draw has anything to draw.
+  bool has_picture() const { return retained_ && !retained_->empty(); }
   // Inside the back buffer's framebuffer. Returns the draws recorded.
   uint32_t Draw(plume::RenderCommandList* list, uint32_t slot, uint32_t target_width,
                 uint32_t target_height);

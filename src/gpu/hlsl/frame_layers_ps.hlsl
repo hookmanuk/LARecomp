@@ -47,7 +47,8 @@ struct ResolvePush {
 ConstantBuffer<ResolvePush> g_push : register(b0, space4);
 #endif
 
-float4 main(float4 position : SV_Position) : SV_Target {
+float4 main(float4 position : SV_Position HOST_PASS_VIEW) : SV_Target {
+  HOST_PASS_BEGIN
   const int2 at = int2(position.xy);
   float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
   for (uint i = 0u; i < g_push.samples; ++i) {
@@ -74,7 +75,8 @@ struct LayersPush {
 ConstantBuffer<LayersPush> g_push : register(b0, space4);
 #endif
 
-float4 main(float4 position : SV_Position) : SV_Target {
+float4 main(float4 position : SV_Position HOST_PASS_VIEW) : SV_Target {
+  HOST_PASS_BEGIN
 #if LAYERS_COMPOSE
   // The pixels before `gap` are read at `gap`, as the guest's resolve does for the front buffer.
   const int3 at = int3(max(int2(position.xy), int2(int(g_push.gap), int(g_push.gap))), 0);

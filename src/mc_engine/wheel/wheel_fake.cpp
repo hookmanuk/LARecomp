@@ -70,6 +70,7 @@
 #include "mc_engine/input/synthetic_start.h"
 #include "../keyboard_native.h"
 #include "../hooks/hooks_internal.h"
+#include "../hooks/vr_input.h"
 #include "larecomp_log.h"
 #include "wheel_ffb.h"
 #include "wheel_input.h"
@@ -309,6 +310,7 @@ extern "C" REX_FUNC(rex_sub_8275CB70) {
 extern "C" REX_FUNC(rex_sub_8275CB78) {
     const uint32_t user = ctx.r3.u32;
     const uint32_t state = ctx.r4.u32;
+    mcla::vr::PadStateScope vr_pad{base, user, state, ctx.r3.u64};  // VR fork: Start recentres. First here: it runs last.
     larecomp::keyboard::KeySteerOutcome key_outcome;
     bool synthetic_applied = false;
     KeyboardSteerOwnerScope steer_owner{base, user, state, ctx.r3.u64, key_outcome, synthetic_applied};

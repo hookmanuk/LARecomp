@@ -18,10 +18,19 @@ struct DrawAddress { uint64_t address; };
 ConstantBuffer<MirrorOverlayDraw> g_draw : register(b0, space4);
 #endif
 
+#ifdef MCLA_STEREO
+float4 main(MirrorOverlayVaryings input, uint view : SV_ViewID) : SV_Target {
+#else
 float4 main(MirrorOverlayVaryings input) : SV_Target {
+#endif
   const MirrorOverlayDraw draw = g_draw;
   const MirrorOverlayPush p = draw.mirror;
+#ifdef MCLA_STEREO
+  // The point is the same for both eyes, the ray that sees it is moved by a share of each eye's own way (eye.y): the reflection has a little depth.
+  float3 uv = MirrorOverlayUvSeenAlong(p, input.view_pos, input.view_pos + float3(view != 0 ? draw.eye.y : -draw.eye.y, 0.0, 0.0));
+#else
   float3 uv = MirrorOverlayUv(p, input.view_pos);
+#endif
   if (draw.mask_meta.w != 0.0) {
     const bool outside = draw.mask_meta.w == 2.0 || (draw.mask_meta.w == 3.0 && draw.mask_meta.z == 0.0);
     uv = float3(outside ? 2.0 : 0.5, 0.5, 1.0);

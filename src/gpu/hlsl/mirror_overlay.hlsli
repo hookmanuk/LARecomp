@@ -39,6 +39,7 @@ struct MirrorOverlayDraw {
   float4 mask_u;
   float4 mask_v;
   float4 mask_meta;
+  float4 eye;  // VR fork: x the right eye's sideways move in the view space (the left eye's is minus that), y the same for the ray that is reflected; 0 on a monitor
 };
 
 #ifndef __cplusplus
@@ -79,9 +80,9 @@ float3 MirrorOverlayRotate(float4 q, float3 v) {
 
 // The picture's coordinates for the point `pv` of the glass (u 0 at the left edge to 1 at the right, v 0 at the top), and in z whether the lookup points into the picture's half space (1) or behind the
 // rig (0). The eye's ray to the glass is reflected about the glass's normal; the rig looks where that ray goes at the assumed distance beyond the glass, from where it stood.
-float3 MirrorOverlayUv(MirrorOverlayPush p, float3 pv) {
+float3 MirrorOverlayUvSeenAlong(MirrorOverlayPush p, float3 pv, float3 ray) {
   const float3 n = float3(p.normal.x, p.normal.y, p.normal.z);
-  const float3 d = normalize(pv);
+  const float3 d = normalize(ray);
   const float3 r = reflect(d, n);
   const float3 dir = pv + float3(p.delta.x, p.delta.y, p.delta.z) + r * p.normal.w;
   const float3 q = MirrorOverlayRotate(p.rot, dir);
@@ -90,6 +91,10 @@ float3 MirrorOverlayUv(MirrorOverlayPush p, float3 pv) {
   }
   const float inv = 1.0f / q.z;
   return float3(0.5f + 0.5f * q.x * inv / p.proj_b.z, 0.5f - 0.5f * q.y * inv / p.proj_b.w, 1.0f);
+}
+
+float3 MirrorOverlayUv(MirrorOverlayPush p, float3 pv) {
+  return MirrorOverlayUvSeenAlong(p, pv, pv);
 }
 
 // 0 on and outside the picture's edge, rising to 1 at kMirrorOverlayEdgeFade of the picture inside it: the glass goes back to the game's own where the picture runs out.

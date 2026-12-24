@@ -129,6 +129,7 @@ struct PresentRecord {
   // gpu.h SetNextPresentTarget: the QPC time the frame is due on screen, 0 = when ready.
   int64_t target_qpc = 0;
   uint64_t update_seq = 0;  // camera trace update stamped at the guest hand-over
+  uint32_t vr_pose = 0;     // VR fork: the frame's head pose (vr/vr.h NoteFrameEnd), 0 = none
   // Capture mode: gpu.h SetNextPresentTag's tag for this frame (mc_engine/cinematic/capture_core.h), 0 = none.
   uint64_t tag = 0;
   latency::FrameId xell_frame;

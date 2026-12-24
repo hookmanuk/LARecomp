@@ -25,7 +25,7 @@ struct MclaFonts {
   ImFont* banner = nullptr;
 };
 
-inline constexpr char kBannerWord[] = "LARecomp";
+inline constexpr char kBannerWord[] = "MCLA VR";
 
 // Kerned text (kerning.cpp). ImGui lays text out by advance widths alone,
 // but the logo face uses kerning to open the A-R gap in the wordmark. A font

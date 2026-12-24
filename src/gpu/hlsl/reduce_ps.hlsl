@@ -25,7 +25,8 @@ struct ReducePush {
 ConstantBuffer<ReducePush> g_push : register(b0, space4);
 #endif
 
-float4 main(float4 position : SV_Position) : SV_Target {
+float4 main(float4 position : SV_Position HOST_PASS_VIEW) : SV_Target {
+  HOST_PASS_BEGIN
   const uint2 p = uint2(position.xy);
   if (g_push.centre != 0u) {
     // floor((p + 0.5) * num / den), in integers.

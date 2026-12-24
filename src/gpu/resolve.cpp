@@ -39,6 +39,7 @@
 #include "draw_state.h"
 #include "edram.h"
 #include "side_view_ui_map.h"
+#include "stereo.h"
 #include "format.h"
 #include "pass_timing.h"
 #include "resolve_memory.h"
@@ -321,6 +322,18 @@ bool ResolveCache::Initialize(Device& device, FrameRing& frames, BindlessHeap& h
   if (!reduce_shader_) {
     return false;
   }
+  if (stereo::On()) {  // VR fork: the same for both eyes at once
+    for (uint32_t depth = 0; depth < 2; ++depth) {
+      for (uint32_t msaa = 0; msaa < 2; ++msaa) {
+        const HostShaderBlob blob = ResolveStereoPixelShader(depth != 0, msaa != 0);
+        stereo_shaders_[depth][msaa] = passes.CreateShader(blob.data, blob.size, blob.name);
+        if (!stereo_shaders_[depth][msaa]) return false;
+      }
+    }
+    const HostShaderBlob blob = ReduceStereoPixelShader();
+    stereo_reduce_shader_ = passes.CreateShader(blob.data, blob.size, blob.name);
+    if (!stereo_reduce_shader_) return false;
+  }
   ListPrecache();
   return true;
 }
@@ -336,7 +349,12 @@ void ResolveCache::ListPrecache() {
   for (const resolve_variants::Variant& v : resolve_variants::ListedCopies()) {
     const uint64_t key = HostPrecache::Key(HostPrecache::kResolve, PipelineKeyOf(v));
     precache.Add(key, ResolvePipelineName(v.depth, v.msaa, v.format),
-                 [this, v] { return MakePipeline(v.depth, v.msaa, v.format); });
+                 [this, v] { return MakePipeline(v.depth, v.msaa, v.format, false); });
+    if (stereo::On()) {
+      precache.Add(HostPrecache::Key(HostPrecache::kResolve, PipelineKeyOf(v) | kStereoKey),
+                   ResolvePipelineName(v.depth, v.msaa, v.format) + " (both eyes)",
+                   [this, v] { return MakePipeline(v.depth, v.msaa, v.format, true); });
+    }
   }
   // The reduction runs only for a reader at another scale than its product:
   // with every target at 1x there is none (0 through a reduced copy in the
@@ -348,7 +366,7 @@ void ResolveCache::ListPrecache() {
   for (plume::RenderFormat format : kListedReduces) {
     precache.Add(HostPrecache::Key(HostPrecache::kResolveReduce, uint32_t(format)),
                  ReducePipelineName(format),
-                 [this, format] { return MakeReducePipeline(format); });
+                 [this, format] { return MakeReducePipeline(format, false); });
   }
   // The fused depth resolve of a fractional scale runs only at one.
   resolve_memory_->ListFractionalPrecache();
@@ -699,7 +717,7 @@ bool ResolveCache::ReplayHudMap(const HudMapCopy& copy, uint64_t written,
       p.layout != plume::RenderTextureLayout::SHADER_READ ||
       p.scale != edram_->side_scales()[SideView::kUiMap]) return false;
   const uint32_t slot = p.views.Slot(*device_, *heap_, *p.texture, p.format, 1,
-                                    format::kHostSwizzleRGBA, "resolve product view");
+                                    format::kHostSwizzleRGBA, "resolve product view", p.layers);
   if (slot == kInvalidBindlessSlot) return false;
 
   // Scene depth and the expanded map write the same guest pages. Restore
@@ -719,7 +737,7 @@ bool ResolveCache::ReplayHudMap(const HudMapCopy& copy, uint64_t written,
 
   const bool was_active = p.active;
   std::string why;
-  if (!Activate(copy.key, p.format, p.scale, list, &why)) return false;
+  if (!Activate(copy.key, p.format, p.scale, p.layers, list, &why)) return false;
   if (!was_active) {
     // Activate clears the coverage of an aliased product. The texture itself
     // is still the complete image made by the last real radar resolve.
@@ -940,12 +958,13 @@ void ResolveCache::TransitionProduct(plume::RenderCommandList* list, Product& p,
 }
 
 ResolveCache::Product* ResolveCache::Activate(const TextureKey& key, plume::RenderFormat format,
-                                              Scale scale, plume::RenderCommandList* list,
+                                              Scale scale, uint32_t layers,
+                                              plume::RenderCommandList* list,
                                               std::string* why) {
   const cpu_timing::Scope cpu_scope(cpu_timing::Section::kResolveActivate);
   auto it = products_.find(key);
   Product* p = it != products_.end() ? it->second.get() : nullptr;
-  if (p && p->scale != scale) {
+  if (p && (p->scale != scale || p->layers != layers)) {
     // A resolve from a target of another scale: the product is
     // made again at this one. The encodes still waiting (any may read it)
     // are recorded first; its objects die after the frames that use them.
@@ -971,6 +990,7 @@ ResolveCache::Product* ResolveCache::Activate(const TextureKey& key, plume::Rend
     plume::RenderTextureDesc desc = plume::RenderTextureDesc::Texture2D(
         scale.Edge(key.width), scale.Edge(key.height), key.levels(), format,
         plume::RenderTextureFlag::RENDER_TARGET);
+    desc.arraySize = layers;
     if (device_->TextureBlocked(desc)) {
       // Not made lately for want of room, and nothing was freed since: the
       // device does not ask the driver again (Device::kBackoffFrames), nor does this.
@@ -983,6 +1003,7 @@ ResolveCache::Product* ResolveCache::Activate(const TextureKey& key, plume::Rend
     product->key = key;
     product->format = format;
     product->scale = scale;
+    product->layers = layers;
     if (!AllocateProductImages(*product, desc, why)) return nullptr;
     {
       const cpu_timing::Scope layout_timed(cpu_timing::Section::kResolveLayout);
@@ -1070,8 +1091,8 @@ ResolveCache::Product* ResolveCache::Activate(const TextureKey& key, plume::Rend
   return p;
 }
 
-plume::RenderPipeline* ResolveCache::Pipeline(bool depth, bool msaa, plume::RenderFormat format) {
-  const uint32_t key = PipelineKeyOf(depth, msaa, format);
+plume::RenderPipeline* ResolveCache::Pipeline(bool depth, bool msaa, plume::RenderFormat format, bool stereo) {
+  const uint32_t key = PipelineKeyOf(depth, msaa, format) | (stereo ? kStereoKey : 0u);
   auto it = pipelines_.find(key);
   if (it != pipelines_.end()) {
     return it->second.get();
@@ -1079,27 +1100,28 @@ plume::RenderPipeline* ResolveCache::Pipeline(bool depth, bool msaa, plume::Rend
   // Made ahead when listed; a variant nobody listed is made here.
   std::unique_ptr<plume::RenderPipeline> pipeline = passes_->precache().Acquire(
       HostPrecache::Key(HostPrecache::kResolve, key), ResolvePipelineName(depth, msaa, format),
-      [&] { return MakePipeline(depth, msaa, format); });
+      [&] { return MakePipeline(depth, msaa, format, stereo); });
   plume::RenderPipeline* raw = pipeline.get();
   pipelines_.emplace(key, std::move(pipeline));
   return raw;
 }
 
 std::unique_ptr<plume::RenderPipeline> ResolveCache::MakePipeline(bool depth, bool msaa,
-                                                                  plume::RenderFormat format) {
+                                                                  plume::RenderFormat format, bool stereo) {
   const std::string name = ResolvePipelineName(depth, msaa, format);
+  if (stereo) return passes_->CreateStereoPipeline(*stereo_shaders_[depth][msaa], format, name.c_str());
   return passes_->CreatePipeline(*shaders_[depth][msaa], format, name.c_str());
 }
 
-plume::RenderPipeline* ResolveCache::ReducePipeline(plume::RenderFormat format) {
-  const uint32_t key = uint32_t(format);
+plume::RenderPipeline* ResolveCache::ReducePipeline(plume::RenderFormat format, bool stereo) {
+  const uint32_t key = uint32_t(format) | (stereo ? kStereoKey : 0u);
   auto it = reduce_pipelines_.find(key);
   if (it != reduce_pipelines_.end()) {
     return it->second.get();
   }
   std::unique_ptr<plume::RenderPipeline> pipeline = passes_->precache().Acquire(
       HostPrecache::Key(HostPrecache::kResolveReduce, key), ReducePipelineName(format),
-      [&] { return MakeReducePipeline(format); });
+      [&] { return MakeReducePipeline(format, stereo); });
   plume::RenderPipeline* raw = pipeline.get();
   if (raw) {
     reduce_pipelines_.emplace(key, std::move(pipeline));
@@ -1108,8 +1130,9 @@ plume::RenderPipeline* ResolveCache::ReducePipeline(plume::RenderFormat format) 
 }
 
 std::unique_ptr<plume::RenderPipeline> ResolveCache::MakeReducePipeline(
-    plume::RenderFormat format) {
+    plume::RenderFormat format, bool stereo) {
   const std::string name = ReducePipelineName(format);
+  if (stereo) return passes_->CreateStereoPipeline(*stereo_reduce_shader_, format, name.c_str());
   return passes_->CreatePipeline(*reduce_shader_, format, name.c_str());
 }
 
@@ -1131,7 +1154,7 @@ struct ReducePush {
 
 bool ResolveCache::DownsampleColorByTwo(plume::RenderCommandList* list, const HostImage& source,
                                         HostImage& destination) {
-  plume::RenderPipeline* pipeline = ReducePipeline(source.format);
+  plume::RenderPipeline* pipeline = ReducePipeline(source.format, false);
   if (!pipeline || !passes_->EnsureImage(destination, source.width / 2, source.height / 2,
                                          source.format, "temporal half-size scene colour")) {
     return false;
@@ -1186,15 +1209,17 @@ uint32_t ResolveCache::ReducedSlot(Product& product, Scale scale, uint32_t level
                   product.depth_source ? "the texel at each block's centre, a depth source"
                                        : "the mean of each block by area");
     }
-    if (!passes_->EnsureImage(reduced->image, width, height, product.format,
-                              "resolve product reduced")) {
+    if (!(product.layers == stereo::kLayers
+              ? passes_->EnsureStereoImage(reduced->image, width, height, product.format, "resolve product reduced")
+              : passes_->EnsureImage(reduced->image, width, height, product.format, "resolve product reduced"))) {
       *why = std::format("{} {}x{}", format::PlumeFormatName(product.format), width, height);
       return kInvalidBindlessSlot;
     }
-    plume::RenderPipeline* pipeline = ReducePipeline(product.format);
+    plume::RenderPipeline* pipeline = ReducePipeline(product.format, product.layers == stereo::kLayers);
     const uint32_t source =
         product.views.Slot(*device_, *heap_, *product.texture, product.format,
-                           product.key.levels(), format::kHostSwizzleRGBA, "resolve product view");
+                           product.key.levels(), format::kHostSwizzleRGBA, "resolve product view",
+                           product.layers);
     if (!pipeline || source == kInvalidBindlessSlot) {
       *why = pipeline ? "no view of the product" : "no pipeline for the reduction";
       return kInvalidBindlessSlot;
@@ -1211,7 +1236,7 @@ uint32_t ResolveCache::ReducedSlot(Product& product, Scale scale, uint32_t level
     ++stats_.reduced_made;
   }
   return reduced->views.Slot(*device_, *heap_, *reduced->image.texture, product.format, 1,
-                             host_swizzle, "resolve product reduced view");
+                             host_swizzle, "resolve product reduced view", product.layers);
 }
 
 // ---------------------------------------------------------------------------
@@ -1628,7 +1653,7 @@ ResolveCache::Summary ResolveCache::Execute(const ResolveRecord& r,
             src_format, src_key.base_tiles, src_key.pitch, src_key.samples, resolution_scale,
             (r.flags & kEventInsideEndTiling) ? ", inside EndTiling" : ""));
       }
-      Product* p = Activate(key, host.format, resolution_scale, list, &why);
+      Product* p = Activate(key, host.format, resolution_scale, src->layers, list, &why);
       if (!p) {
         Fail(Failure::kProduct, std::format("{}: {}", key.Describe(), why));
         break;
@@ -1654,7 +1679,7 @@ ResolveCache::Summary ResolveCache::Execute(const ResolveRecord& r,
                     key.levels() == 1 ? "" : "s", double(ProductBytes(*p)) / 1048576.0);
       }
       plume::RenderFramebuffer* framebuffer = LevelFramebuffer(*p, level);
-      plume::RenderPipeline* pipeline = Pipeline(depth_source, host_multisampled, host.format);
+      plume::RenderPipeline* pipeline = Pipeline(depth_source, host_multisampled, host.format, src->layers == stereo::kLayers);
       if (!framebuffer || !pipeline) {
         Fail(framebuffer ? Failure::kPipeline : Failure::kProduct, key.Describe());
         break;
@@ -1785,13 +1810,13 @@ ResolveCache::Summary ResolveCache::Execute(const ResolveRecord& r,
         if (mode == kModeDepthRaw8888 && (resolution_scale.whole() || depth_fractional_ok)) {
           memory_copy.product_slot =
               p->views.Slot(*device_, *heap_, *p->texture, p->format, key.levels(),
-                            format::kHostSwizzleRGBA, "resolve product view");
+                            format::kHostSwizzleRGBA, "resolve product view", p->layers);
           memory_copy.from_product = memory_copy.product_slot != kInvalidBindlessSlot;
         }
       } else {
         memory_copy.product_slot =
             p->views.Slot(*device_, *heap_, *p->texture, p->format, key.levels(),
-                          format::kHostSwizzleRGBA, "resolve product view");
+                          format::kHostSwizzleRGBA, "resolve product view", p->layers);
       }
       const plume::RenderRect scissor =
           EdramTargets::ScaledRect(plume::RenderRect(tx0, ty0, tx1, ty1), resolution_scale);
@@ -1839,7 +1864,9 @@ ResolveCache::Summary ResolveCache::Execute(const ResolveRecord& r,
         // encodes over its pages, the uploads, the barrier, the page bookkeeping. Other cases,
         // and a pipeline that could not be made: the dispatch after the pass, as before.
         plume::RenderPipeline* fused_pipeline = nullptr;
-        if (memory_copy.depth && !memory_copy.from_product && resolution_scale.whole() &&
+        // VR fork: not in a pass for both eyes, which would write each dword twice: the encode takes the left eye's.
+        if (src->layers == stereo::kLayers) {
+        } else if (memory_copy.depth && !memory_copy.from_product && resolution_scale.whole() &&
             resolution_scale.n >= Scale::kDenominator) {
           fused_pipeline = resolve_memory_->FusedPipeline(host_multisampled, host.format, false);
         } else if (memory_copy.depth && !memory_copy.from_product && depth_fractional_ok) {
@@ -2066,9 +2093,9 @@ ResolveCache::Summary ResolveCache::Execute(const ResolveRecord& r,
 
 uint64_t ResolveCache::ProductBytes(const Product& p) {
   uint64_t bytes = TextureBytes(p.scale.Edge(p.key.width), p.scale.Edge(p.key.height),
-                                p.key.levels(), p.format);
+                                p.key.levels(), p.format) * p.layers;
   for (const auto& reduced : p.reduced) {
-    bytes += TextureBytes(reduced->image.width, reduced->image.height, 1, reduced->image.format);
+    bytes += TextureBytes(reduced->image.width, reduced->image.height, 1, reduced->image.format) * p.layers;
   }
   return bytes;
 }

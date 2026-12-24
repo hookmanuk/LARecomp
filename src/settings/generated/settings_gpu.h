@@ -1189,7 +1189,7 @@ class GPUSettings final : public rex::SettingOwner {
     "(the glass is ahead of the eye the rear view is drawn from, so what is nearer or farther than this is shifted: 20 is the design's). Between 3 and 200. "
     "Live.", rex::kDebugOnly, rex::Range{3.0, 200.0});
 
-  REX_SETTING(std::string, mcla_gpu_msaa, "2", "MSAA of the images of the screen the game multisamples: off (1 sample), 2 (the "
+  REX_SETTING(std::string, mcla_gpu_msaa, "off", "MSAA of the images of the screen the game multisamples: off (1 sample), 2 (the "
     "console's), 4 or 8 samples on the host. The game itself always draws its own 2 sample layout; the host gives "
     "its images of the screen the samples chosen here, so its pause menu and map world view, which the game draws "
     "with 4 samples, get the same as the game view. Targets the game does not multisample, or that are not images "

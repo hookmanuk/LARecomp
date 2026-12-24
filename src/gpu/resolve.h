@@ -94,6 +94,7 @@ class ResolveCache {
     // EDRAM targets its resolves read. The texture is scale.Edge(key.width) wide.
     Scale scale;
     std::unique_ptr<plume::RenderTexture> texture;
+    uint32_t layers = 1;  // VR fork (stereo.h): 2, a layer for each eye, as the target its resolves read
     TextureViews views;  // sampling views, per host swizzle
     // Render target views and framebuffers, per level.
     std::vector<std::unique_ptr<plume::RenderTextureView>> level_views;
@@ -331,7 +332,7 @@ class ResolveCache {
 
   // `scale`: the source target's; a product made at another
   // scale is made again.
-  Product* Activate(const TextureKey& key, plume::RenderFormat format, Scale scale,
+  Product* Activate(const TextureKey& key, plume::RenderFormat format, Scale scale, uint32_t layers,
                     plume::RenderCommandList* list, std::string* why);
   bool AllocateProductImages(Product& product, const plume::RenderTextureDesc& desc,
                              std::string* why);
@@ -339,11 +340,11 @@ class ResolveCache {
   // The copy pass's pipeline for a source and a destination format: the first
   // use takes it from the host precache (host_precache.h), where Initialize
   // listed the variants a session uses, or makes it. Null when it failed.
-  plume::RenderPipeline* Pipeline(bool depth, bool msaa, plume::RenderFormat format);
+  plume::RenderPipeline* Pipeline(bool depth, bool msaa, plume::RenderFormat format, bool stereo);
   // The creation itself (also called on the host builder thread).
   std::unique_ptr<plume::RenderPipeline> MakePipeline(bool depth, bool msaa,
-                                                      plume::RenderFormat format);
-  std::unique_ptr<plume::RenderPipeline> MakeReducePipeline(plume::RenderFormat format);
+                                                      plume::RenderFormat format, bool stereo);
+  std::unique_ptr<plume::RenderPipeline> MakeReducePipeline(plume::RenderFormat format, bool stereo);
   // Lists the pipelines above that a session makes (Initialize).
   void ListPrecache();
   void TransitionProduct(plume::RenderCommandList* list, Product& product,
@@ -356,7 +357,7 @@ class ResolveCache {
   // What fetches of the product's pages bind changed (the Scene's memo).
   void BumpGenerations(const Product& product);
   // The reduction pass's pipeline for a target of `format`; null on failure.
-  plume::RenderPipeline* ReducePipeline(plume::RenderFormat format);
+  plume::RenderPipeline* ReducePipeline(plume::RenderFormat format, bool stereo);
   // Hands the reduced copies back (slots to the heap, objects to the FrameRing).
   void ReleaseReduced(Product& product);
   void IndexRanges(Product& product);
@@ -380,6 +381,10 @@ class ResolveCache {
   ResolveMemory* resolve_memory_ = nullptr;
   // Pixel shaders: [depth][msaa].
   std::unique_ptr<plume::RenderShader> shaders_[2][2];
+  // VR fork (stereo.h): the same reading and writing both eyes; their pipelines have kStereoKey in the key.
+  static constexpr uint32_t kStereoKey = 1u << 31;
+  std::unique_ptr<plume::RenderShader> stereo_shaders_[2][2];
+  std::unique_ptr<plume::RenderShader> stereo_reduce_shader_;
   std::unordered_map<uint32_t, std::unique_ptr<plume::RenderPipeline>> pipelines_;
   // The reduction pass (hlsl/reduce_ps.hlsl) and its pipelines by format.
   std::unique_ptr<plume::RenderShader> reduce_shader_;

@@ -24,17 +24,23 @@
 #include "pass_timing.h"
 #include "upscaler_math.h"
 #include "upload.h"
+#include "stereo.h"
+#include "vr/vr_plume.h"
 
 // The generated blobs of this pass's two shaders (src/gpu/CMakeLists.txt larecomp_gpu_host_shader), included here beside host_shaders.h's macros so that file is not touched: the arrays have internal linkage.
 #if defined(LARECOMP_GPU_HAS_D3D12)
 #include "mirror_overlay_vs.hlsl.dxil.h"
 #include "mirror_overlay_ps.hlsl.dxil.h"
 #include "mirror_overlay_coverage_ps.hlsl.dxil.h"
+#include "mirror_overlay_stereo_vs.hlsl.dxil.h"
+#include "mirror_overlay_stereo_ps.hlsl.dxil.h"
 #endif
 #if defined(LARECOMP_GPU_HOST_SPIRV)
 #include "mirror_overlay_vs.hlsl.spirv.h"
 #include "mirror_overlay_ps.hlsl.spirv.h"
 #include "mirror_overlay_coverage_ps.hlsl.spirv.h"
+#include "mirror_overlay_stereo_vs.hlsl.spirv.h"
+#include "mirror_overlay_stereo_ps.hlsl.spirv.h"
 #endif
 #include "host_shaders.h"
 
@@ -51,8 +57,9 @@ struct OverlayDraw {
   float mask_u[4] = {};
   float mask_v[4] = {};
   float mask_meta[4] = {};
+  float eye[4] = {};  // VR fork: hlsl/mirror_overlay.hlsli
 };
-static_assert(sizeof(OverlayDraw) == 176);
+static_assert(sizeof(OverlayDraw) == 192);
 
 constexpr const char* kPrefix = "[mirror overlay]";
 constexpr plume::RenderFormat kColourFormat = plume::RenderFormat::R16G16B16A16_FLOAT;  // the main colour as a host texture
@@ -64,8 +71,8 @@ static_assert(uint32_t(plume::RenderComparisonFunction::LESS) == rules::kCmpLess
                   uint32_t(plume::RenderComparisonFunction::GREATER) == rules::kCmpGreater && uint32_t(plume::RenderComparisonFunction::GREATER_EQUAL) == rules::kCmpGreaterEqual,
               "mirror_overlay_rules.h repeats plume's comparison values (the pipeline key's depth word holds them)");
 
-HostShaderBlob VertexBlob() { return MCLA_GPU_HOST_SHADER_BLOB(mirror_overlay_vs); }
-HostShaderBlob PixelBlob() { return MCLA_GPU_HOST_SHADER_BLOB(mirror_overlay_ps); }
+HostShaderBlob VertexBlob() { return stereo::On() ? MCLA_GPU_HOST_SHADER_BLOB(mirror_overlay_stereo_vs) : MCLA_GPU_HOST_SHADER_BLOB(mirror_overlay_vs); }
+HostShaderBlob PixelBlob() { return stereo::On() ? MCLA_GPU_HOST_SHADER_BLOB(mirror_overlay_stereo_ps) : MCLA_GPU_HOST_SHADER_BLOB(mirror_overlay_ps); }
 
 sm::PositionKind KindOf(plume::RenderFormat format) {
   switch (format) {
@@ -243,6 +250,7 @@ std::unique_ptr<plume::RenderPipeline> MirrorOverlay::MakePipeline(uint32_t vari
   desc.renderTargetFormat[0] = kColourFormat;
   desc.renderTargetBlend[0] = blend;
   desc.renderTargetCount = 1;
+  if (stereo::On()) desc.viewMask = stereo::kViewMask;  // VR fork: the glass for both eyes at once
   const std::string name = VariantName(variant, bias) + (coverage ? " capture coverage" : "");
   return device_->CreateGraphicsPipeline(desc, name.c_str());
 }
@@ -470,7 +478,7 @@ bool MirrorOverlay::Record(plume::RenderCommandList* list, const Inputs& in, Edr
     bool cabin = false;
   };
   Item items[3];
-  const bool capture = in.view->CaptureOverlayWanted();
+  const bool capture = !stereo::On() && in.view->CaptureOverlayWanted();
   const int probe = capture ? larecomp::settings::mcla_gpu_mirror_debug_lookup.Get() : 0;
   bool can_measure = capture && device_->capabilities().occlusionQueries;
   size_t count = 0;
@@ -578,6 +586,14 @@ bool MirrorOverlay::Record(plume::RenderCommandList* list, const Inputs& in, Edr
       constants.mask_meta[2] = 1.0f;
     }
     constants.mask_meta[3] = float(probe);
+    if (stereo::On() && constants.push.v[3][0] != 0.0f) {
+      // The guest draws' shift (stereo_transform.h) is in clip space, before the viewport's scale: here in the view space.
+      constants.eye[0] = float(double(mcla::vr::EyeShiftOf(1)) * push.ndc_scale[0] / double(constants.push.v[3][0]));
+      // The whole of it is what real glass does, but these mirrors are two or three eye distances wide: a far building would stand at
+      // one side of the glass for one eye and at the other side for the other, which the eyes cannot join.
+      constexpr float kMirrorDepth = 0.2f;
+      constants.eye[1] = constants.eye[0] * kMirrorDepth;
+    }
     std::memcpy(span.cpu, &constants, sizeof(constants));
     items[count].constants = span;
     items[count].cabin = cabin;

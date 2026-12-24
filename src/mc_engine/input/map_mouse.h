@@ -60,6 +60,9 @@ bool MapMouseWantsPointer();
 // plays no part.
 bool MapScreenTakesInput();
 
+// VR fork: true while the full map runs at all, also under what lies over it (the mission log, its pop-ups).
+bool MapScreenUp();
+
 // True while the map has the OS pointer hidden (the mouse is driving it and
 // map_mouse_hide_cursor is on). cursor_hide.cpp leaves the pointer alone then.
 bool MapMouseHidesCursor();

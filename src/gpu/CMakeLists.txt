@@ -1109,6 +1109,7 @@ endif()
 add_executable(larecomp_frame_layers_failure_test EXCLUDE_FROM_ALL
     frame_layers_failure_test.cpp frame_layers_images.cpp edram_framebuffer.cpp output_failure.cpp)
 target_include_directories(larecomp_frame_layers_failure_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_compile_definitions(larecomp_frame_layers_failure_test PRIVATE LARECOMP_FRAME_LAYERS_TEST=1)
 foreach(_backend IN LISTS LARECOMP_GPU_BACKENDS)
     target_compile_definitions(larecomp_frame_layers_failure_test PRIVATE LARECOMP_GPU_HAS_${_backend}=1)
 endforeach()
@@ -1399,9 +1400,15 @@ if("D3D12" IN_LIST LARECOMP_GPU_BACKENDS)
 endif()
 if("VULKAN" IN_LIST LARECOMP_GPU_BACKENDS)
     target_sources(larecomp_gpu PRIVATE backend_vulkan.cpp xess_sr_vulkan.cpp)
+    # VR fork: the headset (OpenXR on the renderer's Vulkan device).
+    target_sources(larecomp_gpu PRIVATE ../vr/vr_openxr.cpp ../vr/vr_plume.cpp)
+    target_include_directories(larecomp_gpu SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/thirdparty/openxr/include")
     add_executable(larecomp_vulkan_creation_loader_test EXCLUDE_FROM_ALL vulkan_creation_loader_test.cpp)
     target_include_directories(larecomp_vulkan_creation_loader_test SYSTEM PRIVATE
         "${CMAKE_SOURCE_DIR}/thirdparty/plume/contrib/Vulkan-Headers/include")
+endif()
+if(NOT "VULKAN" IN_LIST LARECOMP_GPU_BACKENDS)
+    target_sources(larecomp_gpu PRIVATE ../vr/vr_stub.cpp)  # VR fork
 endif()
 if("METAL" IN_LIST LARECOMP_GPU_BACKENDS)
     add_executable(larecomp_metal_auto_plan_test EXCLUDE_FROM_ALL metal_auto_plan_test.cpp)
@@ -1724,7 +1731,7 @@ file(GLOB LARECOMP_GPU_THIRDPARTY_SHADER_SOURCES CONFIGURE_DEPENDS
 set(LARECOMP_GPU_LOCAL_HOST_SHADERS
     cabin_mask_ps car_shadow_map_damage_vs car_shadow_map_vs car_shadow_matrix_ps car_shadow_view_ps
     denoiser_bounce_guides_cs denoiser_bounce_live_guides_cs denoiser_city_sun_guides_cs denoiser_world_ao_guides_cs local_shadow_view_ps mirror_overlay_vs
-    mirror_overlay_ps mirror_overlay_coverage_ps mirror_view_resolve_ps
+    mirror_overlay_ps mirror_overlay_stereo_vs mirror_overlay_stereo_ps mirror_overlay_coverage_ps mirror_view_resolve_ps
     mirror_view_stamp_ps vehicle_fx_vs vehicle_fx_ps)
 file(GENERATE OUTPUT "${LARECOMP_GPU_SHADER_DIR}/host_shader_stems.inc"
     CONTENT "$<TARGET_PROPERTY:larecomp_gpu,HOST_SHADER_STEMS>")
@@ -1942,6 +1949,17 @@ larecomp_gpu_host_shader(resolve_depth_ms_fused_frac_ps ps_6_0 SOURCE resolve_ps
                          DEFINES RESOLVE_DEPTH=1 RESOLVE_MSAA=1 RESOLVE_FUSED=2)
 larecomp_gpu_host_shader(present_ps ps_6_0)
 larecomp_gpu_host_shader(reduce_ps ps_6_0)
+# VR fork (stereo.h): the passes that copy or show an image with a layer for each eye.
+larecomp_gpu_host_shader(present_stereo_ps ps_6_1 SOURCE present_ps DEFINES MCLA_STEREO=1)
+larecomp_gpu_host_shader(reduce_stereo_ps ps_6_1 SOURCE reduce_ps DEFINES MCLA_STEREO=1)
+larecomp_gpu_host_shader(resolve_color_stereo_ps ps_6_1 SOURCE resolve_ps
+                         DEFINES RESOLVE_DEPTH=0 RESOLVE_MSAA=0 MCLA_STEREO=1)
+larecomp_gpu_host_shader(resolve_color_ms_stereo_ps ps_6_1 SOURCE resolve_ps
+                         DEFINES RESOLVE_DEPTH=0 RESOLVE_MSAA=1 MCLA_STEREO=1)
+larecomp_gpu_host_shader(resolve_depth_stereo_ps ps_6_1 SOURCE resolve_ps
+                         DEFINES RESOLVE_DEPTH=1 RESOLVE_MSAA=0 MCLA_STEREO=1)
+larecomp_gpu_host_shader(resolve_depth_ms_stereo_ps ps_6_1 SOURCE resolve_ps
+                         DEFINES RESOLVE_DEPTH=1 RESOLVE_MSAA=1 MCLA_STEREO=1)
 # FSR1 on the present -- EASU passes, RCAS, and the
 # present's bilinear stretch without the gamma table (it was applied first).
 larecomp_gpu_host_shader(fsr_easu_ps ps_6_0 HLSL_VERSION 2018)
@@ -1968,6 +1986,8 @@ larecomp_gpu_host_shader(dlssg_ui_hdr_ps ps_6_0 SOURCE dlssg_ui_ps DEFINES PRESE
 # The UI layer split (frame_layers.h, hdr_scene.h): the scene put back under the UI in the guest's
 # target, and the HDR present's compose of the two layers.
 larecomp_gpu_host_shader(layers_restore_ps ps_6_0 SOURCE frame_layers_ps DEFINES LAYERS_COMPOSE=0)
+larecomp_gpu_host_shader(layers_restore_stereo_ps ps_6_1 SOURCE frame_layers_ps DEFINES LAYERS_COMPOSE=0 MCLA_STEREO=1)
+larecomp_gpu_host_shader(layers_resolve_stereo_ps ps_6_1 SOURCE frame_layers_ps DEFINES LAYERS_COMPOSE=0 LAYERS_RESOLVE=1 MCLA_STEREO=1)
 larecomp_gpu_host_shader(hdr_compose_ps ps_6_0 SOURCE frame_layers_ps DEFINES LAYERS_COMPOSE=1)
 # The same layers from a multisampled target (the pause menu's and the map's UI target): the samples of
 # each pixel averaged into a single-sampled image.
@@ -2207,6 +2227,8 @@ larecomp_gpu_host_shader(mirror_view_stamp_ps ps_6_0 SOURCE mirror_view_ps DEFIN
 # The side mirrors' glass overlay (mirror_overlay.h): the glass patch's triangles drawn again with a lookup into that picture; one vertex stage, one pixel stage, the arithmetic in hlsl/mirror_overlay.hlsli.
 larecomp_gpu_host_shader(mirror_overlay_vs vs_6_0)
 larecomp_gpu_host_shader(mirror_overlay_ps ps_6_0)
+larecomp_gpu_host_shader(mirror_overlay_stereo_vs vs_6_1 SOURCE mirror_overlay_vs DEFINES MCLA_STEREO=1)  # VR fork
+larecomp_gpu_host_shader(mirror_overlay_stereo_ps ps_6_1 SOURCE mirror_overlay_ps DEFINES MCLA_STEREO=1)
 larecomp_gpu_host_shader(mirror_overlay_coverage_ps ps_6_0 SOURCE mirror_overlay_ps DEFINES MIRROR_OVERLAY_COVERAGE=1)
 # A car's light effects (vehicle_fx_pass.h): triangles projected on the CPU, added to the HDR scene.
 larecomp_gpu_host_shader(vehicle_fx_vs vs_6_0)

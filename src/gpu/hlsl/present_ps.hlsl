@@ -155,7 +155,8 @@ float4 Finish(float3 color, float2 p, float2 pixel) {
 #endif
 }
 
-float4 main(float4 position : SV_Position) : SV_Target {
+float4 main(float4 position : SV_Position HOST_PASS_VIEW) : SV_Target {
+  HOST_PASS_BEGIN
   const float2 pixel = position.xy - float2(g_push.origin_x, g_push.origin_y);
   const float2 p = pixel * float2(g_push.scale_x, g_push.scale_y) - 0.5f;
   const float2 cell = floor(p);

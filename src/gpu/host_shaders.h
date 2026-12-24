@@ -339,6 +339,28 @@ inline HostShaderBlob SmaaPixelShader(int pass) {
                    : MCLA_GPU_HOST_SHADER_BLOB(smaa_blend_ps);
 }
 
+// VR fork (stereo.h): the present, the resolve conversion and the reduction for both eyes at once.
+inline HostShaderBlob PresentStereoPixelShader() {
+  return MCLA_GPU_HOST_SHADER_BLOB(present_stereo_ps);
+}
+inline HostShaderBlob LayersRestoreStereoPixelShader() {
+  return MCLA_GPU_HOST_SHADER_BLOB(layers_restore_stereo_ps);
+}
+inline HostShaderBlob LayersResolveStereoPixelShader() {
+  return MCLA_GPU_HOST_SHADER_BLOB(layers_resolve_stereo_ps);
+}
+inline HostShaderBlob ReduceStereoPixelShader() {
+  return MCLA_GPU_HOST_SHADER_BLOB(reduce_stereo_ps);
+}
+inline HostShaderBlob ResolveStereoPixelShader(bool depth, bool msaa) {
+  if (depth) {
+    return msaa ? MCLA_GPU_HOST_SHADER_BLOB(resolve_depth_ms_stereo_ps)
+                : MCLA_GPU_HOST_SHADER_BLOB(resolve_depth_stereo_ps);
+  }
+  return msaa ? MCLA_GPU_HOST_SHADER_BLOB(resolve_color_ms_stereo_ps)
+              : MCLA_GPU_HOST_SHADER_BLOB(resolve_color_stereo_ps);
+}
+
 // The resolve conversion (resolve_ps.hlsl) by source kind.
 // A resolve product reduced to a reader at a smaller resolution scale
 // (ResolveCache::ReducedSlot).

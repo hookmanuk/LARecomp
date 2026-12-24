@@ -2,6 +2,7 @@
 
 #ifndef REXGLUE_HAS_XEO3_TARGET
 #include "ultrawide.h"
+#include "vr/vr.h"
 #include "mc_engine/hooks/run_ready.h"
 #include "settings/immortal.h"
 
@@ -114,7 +115,8 @@ void Recompute(std::string_view ask) {
   const uint64_t window = g_window.load(std::memory_order_acquire);
   const uint32_t window_w = uint32_t(window >> 32);
   const uint32_t window_h = uint32_t(window & 0xFFFFFFFFu);
-  const mc::frame::Choice choice = ChoiceOf(ask);
+  // VR fork: the picture always has the eye's shape.
+  const mc::frame::Choice choice = mcla::vr::Running() ? mc::frame::Choice::kAuto : ChoiceOf(ask);
   uint32_t change = 0;
   mc::frame::Layout layout;
   bool log = false;
@@ -155,6 +157,7 @@ void SetWindowSize(uint32_t width, uint32_t height) {
   if (width == 0 || height == 0) {
     return;
   }
+  mcla::vr::OverrideWindowSize(width, height);  // VR fork: the eye, not the window
   g_window.store(uint64_t(width) << 32 | height, std::memory_order_release);
   Recompute(Ask());
   // The Xenia renderer's present follows the picture. Here, on the UI thread outside any cvar

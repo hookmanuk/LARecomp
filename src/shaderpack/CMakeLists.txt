@@ -461,6 +461,8 @@ target_include_directories(larecomp_bloom_gauss_test PRIVATE "${CMAKE_CURRENT_SO
 #   cmake --build <dir> --target larecomp_dxil_features_test, then run src/shaderpack/larecomp_dxil_features_test (exit 0 = passed; dxil_features_test.cpp).
 add_executable(larecomp_dxil_features_test EXCLUDE_FROM_ALL
     dxil_features_test.cpp)
+add_executable(larecomp_stereo_transform_test EXCLUDE_FROM_ALL stereo_transform_test.cpp)
+target_compile_features(larecomp_stereo_transform_test PRIVATE cxx_std_23)
 add_executable(larecomp_puddle_transform_test EXCLUDE_FROM_ALL puddle_transform_test.cpp)
 target_compile_features(larecomp_puddle_transform_test PRIVATE cxx_std_23)
 target_compile_features(larecomp_dxil_features_test PRIVATE cxx_std_23)

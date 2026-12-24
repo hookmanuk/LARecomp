@@ -404,7 +404,7 @@ class ProfilePickerDialog final : public ui::ImGuiDialog {
     // Its own faces only: the UI's is LARecomp Font, which the banner is not.
     ImFont* logo = fonts.banner;
     if (!logo || panel_size_.x <= 0.0f) return;
-    const char* word = mcla::ui::kBannerWord;      // "LARecomp"
+    const char* word = mcla::ui::kBannerWord;
     const size_t word_len = std::strlen(word);
     constexpr float kRef = 100.0f;  // laid out at this size, then scaled
     constexpr float kGap = 14.0f;   // between the banner and the panel
@@ -445,7 +445,7 @@ class ProfilePickerDialog final : public ui::ImGuiDialog {
 
     ImDrawList* draw = ImGui::GetBackgroundDrawList();
     mcla::ui::DrawKerned(draw, logo, px, ImVec2(x, y), word, [](size_t i) -> ImU32 {
-      return i < 2 ? IM_COL32(0xEC, 0x04, 0x0B, 0xFF) : IM_COL32(0xE8, 0xE8, 0xE0, 0xFF);
+      return i > 4 ? IM_COL32(0xEC, 0x04, 0x0B, 0xFF) : IM_COL32(0xE8, 0xE8, 0xE0, 0xFF);
     });
   }
 
@@ -459,8 +459,8 @@ class ProfilePickerDialog final : public ui::ImGuiDialog {
     constexpr float kGap = 4.0f;
     const char* const kLinesBottomUp[] = {
         larecomp::kBuildId,
-        "LARecomp team: mzzvxm (author and maintainer), BadassBaboon, RenanQueiroz - past contributor: Graine25",
-        "LARecomp is free software under GPL-3.0 with additional terms - see LICENSE",
+        "Based on LARecomp, modified for VR. LARecomp team: mzzvxm (author and maintainer), BadassBaboon, RenanQueiroz - past contributor: Graine25",
+        "Midnight Club LA VR is free software under GPL-3.0 with additional terms - see LICENSE",
     };
     const float wrap_width = std::max(kPx, io.DisplaySize.x - 2.0f * kMargin);
     ImDrawList* draw = ImGui::GetBackgroundDrawList();

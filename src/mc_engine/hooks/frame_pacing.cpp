@@ -55,6 +55,7 @@
 #ifndef REXGLUE_HAS_XEO3_TARGET
 #include <rex/chrono.h>
 #include "settings/larecomp_settings.h"
+#include "vr/vr.h"
 #include <rex/ppc/recompiled_code.h>
 
 #include <algorithm>
@@ -134,6 +135,7 @@ double QpcPerMs() {
 
 bool Wanted() {
 #if defined(LARECOMP_HAS_GPU)
+    if (mcla::vr::Running()) return false;  // VR fork: the headset paces the game (vr::PaceGameSwap)
     // Capture mode: a fixed step sets the time step itself; nothing waits for a planned time.
     return rules::Wanted(larecomp::settings::frame_pacing.Get() != 0,
                          larecomp::settings::real_frame_delta.Get(), mc::cinematic::FixedStepActive(),

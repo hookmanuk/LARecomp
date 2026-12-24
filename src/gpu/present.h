@@ -168,6 +168,8 @@ class PresentPass {
   // front buffer fitted into `width` x `height` -- the size Prepare had. Nothing
   // before the first guest present.
   void Draw(plume::RenderCommandList* list, uint32_t width, uint32_t height);
+  // VR fork (stereo.h): the front buffer 1:1, both eyes at once, into an R8G8B8A8_UNORM target with a layer for each.
+  void DrawStereo(plume::RenderCommandList* list, uint32_t width, uint32_t height);
   // The same pass 1:1 into a target of source_width() x source_height()
   // (the flicker probe); not counted in the summary, and without the dither.
   void DrawUnscaled(plume::RenderCommandList* list);
@@ -335,6 +337,8 @@ class PresentPass {
   std::unique_ptr<plume::RenderShader> rcas_shader_;
   std::unique_ptr<plume::RenderShader> stretch_shader_;
   std::unique_ptr<plume::RenderPipeline> sdr_rgb10_pipeline_;
+  std::unique_ptr<plume::RenderShader> stereo_shader_;  // VR fork
+  std::unique_ptr<plume::RenderPipeline> stereo_pipeline_;
   std::unique_ptr<plume::RenderPipeline> ramp_pipeline_;          // present_ps into an intermediate
   std::unique_ptr<plume::RenderPipeline> easu_pipeline_;
   std::unique_ptr<plume::RenderPipeline> rcas_offscreen_pipeline_;  // into an intermediate

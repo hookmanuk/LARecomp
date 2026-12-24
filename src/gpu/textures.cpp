@@ -426,7 +426,7 @@ uint16_t GuestToHostSwizzle(uint16_t fetch_swizzle, uint16_t host_format_swizzle
 
 uint32_t TextureViews::Slot(Device& device, BindlessHeap& heap,
                             const plume::RenderTexture& texture, plume::RenderFormat format,
-                            uint32_t levels, uint16_t host_swizzle, const char* name) {
+                            uint32_t levels, uint16_t host_swizzle, const char* name, uint32_t layers) {
   for (const View& v : views_) {
     if (v.host_swizzle == host_swizzle && v.levels == levels) {
       return v.slot;
@@ -437,11 +437,19 @@ uint32_t TextureViews::Slot(Device& device, BindlessHeap& heap,
   desc.componentMapping = plume::RenderComponentMapping(
       HostComponent(host_swizzle & 7), HostComponent((host_swizzle >> 3) & 7),
       HostComponent((host_swizzle >> 6) & 7), HostComponent((host_swizzle >> 9) & 7));
+  if (layers > 1) desc.arraySize = 1;
   std::unique_ptr<plume::RenderTextureView> view = device.CreateTextureView(texture, desc, name);
   if (!view) {
     return kInvalidBindlessSlot;
   }
-  const uint32_t slot = heap.AllocateTexture(texture, *view);
+  std::unique_ptr<plume::RenderTextureView> right_view;
+  if (layers > 1) {
+    desc.arrayIndex = 1;
+    right_view = device.CreateTextureView(texture, desc, name);
+    if (!right_view) return kInvalidBindlessSlot;
+  }
+  const uint32_t slot = right_view ? heap.AllocateTexturePair(texture, *view, *right_view)
+                                   : heap.AllocateTexture(texture, *view);
   if (slot == kInvalidBindlessSlot) {
     return kInvalidBindlessSlot;
   }
@@ -449,6 +457,7 @@ uint32_t TextureViews::Slot(Device& device, BindlessHeap& heap,
   v.host_swizzle = host_swizzle;
   v.levels = levels;
   v.view = std::move(view);
+  v.right_view = std::move(right_view);
   v.slot = slot;
   views_.push_back(std::move(v));
   return slot;
@@ -458,6 +467,7 @@ void TextureViews::Release(FrameRing& frames, BindlessHeap& heap) {
   for (View& v : views_) {
     heap.ReleaseTexture(v.slot, TextureDimension::k2D);
     frames.Retire(std::move(v.view));
+    if (v.right_view) frames.Retire(std::move(v.right_view));
   }
   views_.clear();
 }
@@ -839,7 +849,7 @@ TextureCache::Binding TextureCache::Bind2D(const TextureFetch& fetch, Scale read
     }
     const uint32_t slot =
         product->views.Slot(*device_, *heap_, *product->texture, product->format,
-                            key.levels(), host_swizzle, "resolve product view");
+                            key.levels(), host_swizzle, "resolve product view", product->layers);
     if (slot == kInvalidBindlessSlot) {
       return Fail(key, "no view or bindless slot for the resolve product", "");
     }
@@ -1078,7 +1088,7 @@ uint32_t TextureCache::Peek2D(const TextureFetch& fetch) {
     if (product->depth_source || !product->texture) {
       return kNullTexture2DSlot;
     }
-    const uint32_t slot = product->views.Slot(*device_, *heap_, *product->texture, product->format, key.levels(), host_swizzle, "resolve product view");
+    const uint32_t slot = product->views.Slot(*device_, *heap_, *product->texture, product->format, key.levels(), host_swizzle, "resolve product view", product->layers);
     return slot == kInvalidBindlessSlot ? kNullTexture2DSlot : (slot | gamma_bit);
   }
   const auto it = entries_.find(key);

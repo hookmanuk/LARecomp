@@ -202,6 +202,8 @@ class EdramTargets {
     // it through a surface declared with the screen's size over 2^k (an image of the screen).
     // Decided when it is made; the level it has is HostSamplesAt(key, msaa_follows, level).
     bool msaa_follows = false;
+    // VR fork (stereo.h): 2, a layer for each eye, for an image of the screen in stereo. Fixed when it is made.
+    uint32_t layers = 1;
     // The side view class the identity belongs to (side_views.h), decided when it is made from its
     // key and the declared size of the surface of its first use: its scale and host samples are the
     // class's then (EdramTargets::side_scales), not the screen's rule; a resolve of it makes a product
@@ -223,6 +225,7 @@ class EdramTargets {
     // Shader views (SampleSlots), valid for texture generation `views_generation`.
     std::unique_ptr<plume::RenderTextureView> sample_view;
     std::unique_ptr<plume::RenderTextureView> stencil_view;
+    std::unique_ptr<plume::RenderTextureView> right_views[2];  // VR fork: the right eye's of the two above
     uint32_t sample_slot = 0xFFFFFFFFu;
     uint32_t stencil_slot = 0xFFFFFFFFu;
     uint32_t views_generation = 0;
@@ -321,6 +324,9 @@ class EdramTargets {
   bool FollowsMsaaLevel(const EdramKey& key, uint32_t size_bits) {
     return key.samples > 1 && IsScreenImage(size_bits);
   }
+  // VR fork (stereo.h): the layers of `key`'s target: its own when it exists, otherwise what a new one gets.
+  uint32_t LayersOf(const EdramKey& key, uint32_t size_bits);
+  uint32_t LayersFor(const EdramKey& key, uint32_t size_bits);
   // Samples a new target of `key` bound through a surface declared with
   // `size_bits` gets on the host: its side view class's at the class's scale (side_views.h), else the
   // level in force when the guest multisamples it and it is an image of the screen, else the guest's.
@@ -589,7 +595,8 @@ class EdramTargets {
   static constexpr uint32_t kMaxExtraColors = 4;
   plume::RenderFramebuffer* Framebuffer(Target* const* colors, uint32_t color_count, Target* depth,
                                         const plume::RenderTexture* const* extras, uint32_t extra_count,
-                                        uint32_t extras_generation);
+                                        uint32_t extras_generation,
+                                        bool extras_layered = false);  // VR fork: the extras have a layer for each eye
   // The same with at most one extra image.
   plume::RenderFramebuffer* Framebuffer(Target* const* colors, uint32_t color_count,
                                         Target* depth, const plume::RenderTexture* extra = nullptr,

@@ -89,6 +89,10 @@ class BindlessHeap {
   // Writes `view` of `texture` (already in SHADER_READ when it is sampled) into
   // a free slot. kInvalidBindlessSlot when every slot is taken.
   uint32_t AllocateTexture(const plume::RenderTexture& texture, const plume::RenderTextureView& view);
+  // VR fork (stereo.h): the two eyes' views into two neighbouring slots; returns the left eye's. ReleaseTexture of it
+  // releases both.
+  uint32_t AllocateTexturePair(const plume::RenderTexture& texture, const plume::RenderTextureView& left,
+                               const plume::RenderTextureView& right);
   // Defers the release of `slot` until the GPU is done with it (see top).
   void ReleaseTexture(uint32_t slot, TextureDimension dimension);
 
@@ -102,7 +106,7 @@ class BindlessHeap {
 
   uint32_t textures_in_use() const {
     return kBindlessTextureCount - kFirstAllocatableTextureSlot -
-           static_cast<uint32_t>(free_texture_slots_.size());
+           static_cast<uint32_t>(free_texture_slots_.size() + 2 * free_texture_pairs_.size());
   }
 
  private:
@@ -122,6 +126,7 @@ class BindlessHeap {
   std::unique_ptr<plume::RenderTextureView> null_views_[kFirstAllocatableTextureSlot];
   std::unique_ptr<plume::RenderSampler> fixed_samplers_[kFixedSamplerCount];
   std::vector<uint32_t> free_texture_slots_;  // stack; back() is the next slot handed out
+  std::vector<uint32_t> free_texture_pairs_;  // VR fork: the left slots of the free pairs (stereo.h)
   std::vector<uint8_t> slot_in_use_;          // per slot; catches a double release
   bool nulls_need_barrier_ = false;
   bool reported_full_ = false;

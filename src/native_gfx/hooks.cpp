@@ -60,6 +60,7 @@
 #include <cstring>
 
 #include "settings/larecomp_settings.h"
+#include "vr/vr.h"
 #include <rex/ppc/hook.h>
 #include <rex/ppc/recompiled_code.h>
 
@@ -992,6 +993,7 @@ extern "C" REX_FUNC(D3DDevice_Swap) {
   // advanced the guest's own swap bookkeeping, exactly where the legacy
   // no-command-processor path leaves the guest. A no-op outside mcla_gpu.
   mcla::gpu::OnGuestSwap(base, gpu_device, gpu_front_buffer);
+  mcla::vr::PaceGameSwap();  // VR fork: one game frame for each headset frame
 #endif
 }
 

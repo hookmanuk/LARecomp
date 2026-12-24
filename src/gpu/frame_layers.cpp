@@ -13,6 +13,7 @@
 #include "host_shaders.h"
 #include "pass_timing.h"
 #include "present.h"
+#include "stereo.h"
 #include "texture_bytes.h"
 
 namespace mcla::gpu {
@@ -191,10 +192,11 @@ void FrameLayers::Request(uint32_t requester, bool wanted) {
   const bool made_before = restore_pipeline_ != nullptr;
   active_ = MakePipelines();
   if (active_ && !was_active && made_before) {
-    REXLOG_INFO("[gpu] frame layers: on again (requested by {}{}{})",
+    REXLOG_INFO("[gpu] frame layers: on again (requested by {}{}{}{})",
                 (requesters_ & kRequesterHdr) ? "HDR output" : "",
                 (requesters_ & kRequesterFrameGeneration) ? " frame generation" : "",
-                (requesters_ & kRequesterUiFade) ? " HUD fade" : "");
+                (requesters_ & kRequesterUiFade) ? " HUD fade" : "",
+                (requesters_ & kRequesterVr) ? " VR" : "");
   }
 }
 
@@ -202,13 +204,16 @@ bool FrameLayers::MakePipelines() {
   if (restore_pipeline_) {
     return true;
   }
-  const HostShaderBlob restore = LayersRestorePixelShader();
+  const bool stereo = stereo::On();  // VR fork: every image of the split has a layer for each eye
+  const HostShaderBlob restore = stereo ? LayersRestoreStereoPixelShader() : LayersRestorePixelShader();
   restore_shader_ = passes_->CreateShader(restore.data, restore.size, restore.name);
   if (!restore_shader_) {
     return false;
   }
-  restore_pipeline_ = passes_->CreatePipeline(*restore_shader_, kLayerFormat, RestoreBlend(),
-                                              "frame layers restore");
+  restore_pipeline_ = stereo ? passes_->CreateStereoPipeline(*restore_shader_, kLayerFormat, RestoreBlend(), 1,
+                                                             "frame layers restore (both eyes)")
+                             : passes_->CreatePipeline(*restore_shader_, kLayerFormat, RestoreBlend(),
+                                                       "frame layers restore");
   if (!restore_pipeline_) {
     restore_shader_.reset();
     REXLOG_ERROR("[gpu] frame layers: the pipeline that puts the scene back under the UI could "
@@ -217,11 +222,12 @@ bool FrameLayers::MakePipelines() {
   }
   // The pass that averages a multisampled target's samples into an image (the pause view's UI
   // target when MSAA is on). Its failure leaves that view without layers and nothing else.
-  const HostShaderBlob resolve = LayersResolvePixelShader();
+  const HostShaderBlob resolve = stereo ? LayersResolveStereoPixelShader() : LayersResolvePixelShader();
   resolve_shader_ = passes_->CreateShader(resolve.data, resolve.size, resolve.name);
   if (resolve_shader_) {
     resolve_pipeline_ =
-        passes_->CreatePipeline(*resolve_shader_, kLayerFormat, "frame layers resolve");
+        stereo ? passes_->CreateStereoPipeline(*resolve_shader_, kLayerFormat, "frame layers resolve (both eyes)")
+               : passes_->CreatePipeline(*resolve_shader_, kLayerFormat, "frame layers resolve");
   }
   if (!resolve_pipeline_) {
     resolve_shader_.reset();
@@ -229,10 +235,11 @@ bool FrameLayers::MakePipelines() {
                  "made; the pause menu and the map keep the front buffer as it is while MSAA is on "
                  "(HDR stage 1)");
   }
-  REXLOG_INFO("[gpu] frame layers: on (requested by {}{}{})",
+  REXLOG_INFO("[gpu] frame layers: on (requested by {}{}{}{})",
               (requesters_ & kRequesterHdr) ? "HDR output" : "",
               (requesters_ & kRequesterFrameGeneration) ? " frame generation" : "",
-              (requesters_ & kRequesterUiFade) ? " HUD fade" : "");
+              (requesters_ & kRequesterUiFade) ? " HUD fade" : "",
+                (requesters_ & kRequesterVr) ? " VR" : "");
   return true;
 }
 
@@ -255,6 +262,9 @@ void FrameLayers::BeginFrame() {
 void FrameLayers::ReleaseImages() {
   if (!passes_) {
     return;
+  }
+  if (underlay_.texture) {
+    edram_->RetireFramebuffersWithExtra(underlay_.texture.get());  // VR fork: SceneFramebuffer's
   }
   passes_->ReleaseImage(underlay_);
   passes_->ReleaseImage(ui_);
@@ -334,14 +344,43 @@ bool FrameLayers::EnsureSamplePipelines(uint32_t samples) {
   if (!pipeline) {
     // The same pass as the 1x put-back, into a target of this many samples: it runs once per pixel
     // and writes every sample the triangle covers, each blended with its own coverage.
-    pipeline = passes_->CreatePipeline(passes_->layout(), *restore_shader_, kLayerFormat,
-                                       RestoreBlend(), samples,
-                                       "frame layers restore (multisampled)");
+    pipeline = stereo::On() ? passes_->CreateStereoPipeline(*restore_shader_, kLayerFormat, RestoreBlend(), samples,
+                                                            "frame layers restore (multisampled, both eyes)")
+                            : passes_->CreatePipeline(passes_->layout(), *restore_shader_, kLayerFormat,
+                                                      RestoreBlend(), samples,
+                                                      "frame layers restore (multisampled)");
   }
   return pipeline != nullptr;
 }
 
+plume::RenderFramebuffer* FrameLayers::SceneFramebuffer(plume::RenderCommandList* list,
+                                                        EdramTargets::Target* depth) {
+  if (phase_ != Phase::kStarted || !underlay_.texture || target_samples_ != 1) {
+    return nullptr;
+  }
+  if (underlay_.layout != plume::RenderTextureLayout::COLOR_WRITE) {
+    list->barriers(plume::RenderBarrierStage::GRAPHICS,
+                   plume::RenderTextureBarrier(underlay_.texture.get(), plume::RenderTextureLayout::COLOR_WRITE));
+    underlay_.layout = plume::RenderTextureLayout::COLOR_WRITE;
+  }
+  if (!depth) {
+    return underlay_.framebuffer.get();
+  }
+  const plume::RenderTexture* image = underlay_.texture.get();
+  return edram_->Framebuffer(nullptr, 0, depth, &image, 1, uint32_t(underlay_.serial),
+                             underlay_.layers == stereo::kLayers);
+}
+
+void FrameLayers::SceneToRead(plume::RenderCommandList* list) {
+  if (underlay_.texture && underlay_.layout == plume::RenderTextureLayout::COLOR_WRITE) {
+    list->barriers(plume::RenderBarrierStage::GRAPHICS,
+                   plume::RenderTextureBarrier(underlay_.texture.get(), plume::RenderTextureLayout::SHADER_READ));
+    underlay_.layout = plume::RenderTextureLayout::SHADER_READ;
+  }
+}
+
 bool FrameLayers::DrawRestore(plume::RenderCommandList* list) {
+  SceneToRead(list);
   EdramTargets::Target& t = *target_;
   plume::RenderPipeline* pipeline = RestorePipelineFor(t.host_samples);
   if (!pipeline || !underlay_.texture) {
@@ -395,7 +434,8 @@ void FrameLayers::OnComposite(plume::RenderCommandList* list, EdramTargets::Targ
   }
   ++stats_.markers;
   if (target->key.depth || target->key.samples != 1 || target->host_samples != 1 ||
-      target->format != kLayerFormat || !target->texture) {
+      target->format != kLayerFormat || !target->texture ||
+      target->layers != (stereo::On() ? stereo::kLayers : 1u)) {
     phase_ = Phase::kFailed;
     Fail(Cause::kFormat, DescribeEdramKey(target->key));
     return;
@@ -447,6 +487,7 @@ bool FrameLayers::AdoptPauseTarget(const EdramKey& key, uint32_t host_samples, u
   const uint32_t guest_width = std::min(marker_guest_width_, target->width);
   const uint32_t guest_height = std::min(marker_guest_height_, target->height);
   if (target->format != kLayerFormat || samples != host_samples ||
+      target->layers != (stereo::On() ? stereo::kLayers : 1u) ||
       (samples != 1 && samples != 2 && samples != 4 && samples != 8) || guest_width == 0 ||
       guest_height == 0) {
     result = kAdoptRefused;
@@ -479,7 +520,8 @@ bool FrameLayers::AdoptPauseTarget(const EdramKey& key, uint32_t host_samples, u
 }
 
 FrameLayers::DrawAction FrameLayers::ClassifyDraw(const EdramKey& color0, uint32_t host_samples,
-                                                  uint64_t ps_identity, PipelineKey& key) {
+                                                  uint64_t ps_identity, PipelineKey& key,
+                                                  bool to_scene) {
   // The frame's records after the marker, for the one-time reports: every draw but the plain
   // UI-phase draw into the marker's target (a play frame has about forty of those).
   TraceEvent event;
@@ -515,6 +557,9 @@ FrameLayers::DrawAction FrameLayers::ClassifyDraw(const EdramKey& color0, uint32
   const BlendKind kind = KindOf(blend);
   if (kind == BlendKind::kNoWrite) {
     return DrawAction::kNone;
+  }
+  if (to_scene) {  // VR fork: before the layer starts the target still is the scene
+    return phase_ == Phase::kStarted ? DrawAction::kScene : DrawAction::kNone;
   }
   if (phase_ == Phase::kUi) {
     if (kind == BlendKind::kOpaque) {

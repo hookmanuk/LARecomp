@@ -53,6 +53,7 @@
 #include "shaderpack/variants/car_selfrefl.h"
 #include "side_views.h"
 #include "stencil_ref.h"
+#include "stereo.h"
 #include "temporal_backend.h"
 #include "upscale_modes.h"
 #include "vertex_input_locations.h"
@@ -440,6 +441,9 @@ void Pipelines::LoadPersistent() {
   std::transform(backend.begin(), backend.end(), backend.begin(),
                  [](unsigned char ch) { return char(std::tolower(ch)); });
   cache_path_ = exe_folder / "cache" / std::format("mcla_gpu_pipelines_{}.bin", backend);
+  if (stereo::On()) {  // VR fork: the pipelines that draw both eyes apart from the flat game's
+    cache_path_ = cache_path_.parent_path() / ("mcla_gpu_pipelines_" + backend + "_vr.bin");
+  }
   std::string other = BackendName(ActiveBackend() == Backend::kD3D12 ? Backend::kVulkan
                                                                      : Backend::kD3D12);
   std::transform(other.begin(), other.end(), other.begin(),
@@ -2236,6 +2240,7 @@ bool Pipelines::BuildDesc(const PipelineKey& key, const ShaderStore::Entry* vs,
   desc.inputElementsCount = uint32_t(layout.elements.size());
   desc.primitiveTopology = plume::RenderPrimitiveTopology(key.topology);
   desc.multisampling = plume::RenderMultisampling(plume::RenderSampleCounts(key.sample_count));
+  desc.viewMask = (key.raster & stereo::kPipelineRasterBit) ? stereo::kViewMask : 0;  // VR fork
   desc.renderTargetCount = key.color_count;
   for (uint32_t i = 0; i < key.color_count; ++i) {
     desc.renderTargetFormat[i] = plume::RenderFormat(key.color_format[i]);

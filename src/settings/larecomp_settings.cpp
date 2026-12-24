@@ -54,6 +54,12 @@ constexpr CategoryRow kCategories[] = {
     {"mcla_gpu_vk_sdr_hdr_transport", "MCLA/Performance"},
     {"mcla_gpu_cross_adapter_present", "MCLA/Performance"},
     {"mcla_gpu_vol_strength", "MCLA/GPU"},
+    {"vr", "MCLA/VR"},
+    {"vr_frame_cap", "MCLA/VR"},
+    {"mcla_vr_world_scale", "MCLA/VR"},
+    {"vr_resolution", "MCLA/VR"},
+    {"vr_view", "MCLA/VR"},
+    {"mcla_vr_camera_log", "MCLA/VR"},
 };
 
 struct State {

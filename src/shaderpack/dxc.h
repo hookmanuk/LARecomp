@@ -77,6 +77,13 @@ struct CompileRequest {
   std::string_view name;
 };
 
+// VR: every SPIR-V compile of the process makes the stereo (multiview) form of its shader
+// (stereo_transform.h), compiled as shader model 6.1 for SV_ViewID. Set once at start, before the first
+// pack is looked for: the stereo packs live in a folder of their own (gpu/shaders.cpp), so one folder
+// never holds both forms. DXIL is not affected.
+void SetStereoShaders(bool on);
+bool StereoShaders();
+
 // What a DXIL container's hash dwords (bytes 4..19) say: a signed container has
 // a non-zero digest. The generator asserts the same on the first dword; here a
 // blob counts as unsigned only when all four are zero (same answer on every

@@ -3,6 +3,8 @@
 
 #include "host_passes.h"
 
+#include "stereo.h"
+
 #include <algorithm>
 #include <format>
 #include <string>
@@ -71,6 +73,49 @@ std::unique_ptr<plume::RenderShader> HostPasses::CreateShader(const void* data, 
 std::unique_ptr<plume::RenderPipeline> HostPasses::CreatePipeline(
     const plume::RenderShader& pixel_shader, plume::RenderFormat format, const char* name) {
   return CreatePipeline(*layout_, pixel_shader, format, name);
+}
+
+std::unique_ptr<plume::RenderPipeline> HostPasses::CreateStereoPipeline(
+    const plume::RenderShader& pixel_shader, plume::RenderFormat format, const char* name) {
+  return CreateStereoPipeline(pixel_shader, format, plume::RenderBlendDesc::Copy(), 1, name);
+}
+
+std::unique_ptr<plume::RenderPipeline> HostPasses::CreateStereoPipeline(
+    const plume::RenderShader& pixel_shader, plume::RenderFormat format, const plume::RenderBlendDesc& blend,
+    uint32_t sample_count, const char* name) {
+  plume::RenderGraphicsPipelineDesc desc;
+  desc.pipelineLayout = layout_.get();
+  desc.vertexShader = vertex_shader_.get();
+  desc.pixelShader = &pixel_shader;
+  desc.depthClipEnabled = false;
+  desc.depthEnabled = false;
+  desc.depthWriteEnabled = false;
+  desc.cullMode = plume::RenderCullMode::NONE;
+  desc.fillMode = plume::RenderFillMode::SOLID;
+  desc.primitiveTopology = plume::RenderPrimitiveTopology::TRIANGLE_LIST;
+  desc.multisampling = plume::RenderMultisampling(plume::RenderSampleCounts(sample_count));
+  desc.renderTargetFormat[0] = format;
+  desc.renderTargetBlend[0] = blend;
+  desc.renderTargetCount = 1;
+  desc.viewMask = stereo::kViewMask;
+  return device_->CreateGraphicsPipeline(desc, name);
+}
+
+bool HostPasses::EnsureStereoImage(HostImage& image, uint32_t width, uint32_t height, plume::RenderFormat format,
+                                   const char* name) {
+  if (image.texture && image.layers == stereo::kLayers && image.width == width && image.height == height &&
+      image.format == format) {
+    return true;
+  }
+  ReleaseImage(image);
+  if (!device_ || !heap_ || !frames_) {
+    return false;
+  }
+  plume::RenderTextureDesc desc =
+      plume::RenderTextureDesc::Texture2D(width, height, 1, format, plume::RenderTextureFlag::RENDER_TARGET);
+  desc.arraySize = stereo::kLayers;
+  image.texture = device_->CreateTexture(desc, name);
+  return FinishImage(image, desc, name);
 }
 
 std::unique_ptr<plume::RenderPipeline> HostPasses::CreatePipeline(
@@ -204,7 +249,7 @@ bool HostPasses::EnsureImage(HostImage& image, uint32_t width, uint32_t height,
                              plume::RenderFormat format, const char* name,
                              plume::RenderTextureFlags flags, uint32_t samples) {
   samples = std::max<uint32_t>(samples, 1);
-  if (image.texture && !image.alias_bytes && image.width == width && image.height == height &&
+  if (image.texture && image.layers == 1 && !image.alias_bytes && image.width == width && image.height == height &&
       image.format == format && image.flags == flags && image.samples == samples) {
     return true;
   }
@@ -225,14 +270,22 @@ bool HostPasses::FinishImage(HostImage& image, const plume::RenderTextureDesc& d
   if (image.texture && device_ && heap_) {
     plume::RenderTextureViewDesc view = plume::RenderTextureViewDesc::Texture2D(desc.format);
     view.mipLevels = 1;
+    if (desc.arraySize > 1) view.arraySize = 1;  // VR fork: a view for each eye
     image.view = device_->CreateTextureView(*image.texture, view, name);
+    if (desc.arraySize > 1) {
+      view.arrayIndex = 1;
+      image.right_view = device_->CreateTextureView(*image.texture, view, name);
+    }
     if (render_target) {
       const plume::RenderTexture* attachments[1] = {image.texture.get()};
-      image.framebuffer =
-          device_->CreateFramebuffer(plume::RenderFramebufferDesc(attachments, 1), name);
+      plume::RenderFramebufferDesc framebuffer(attachments, 1);
+      if (desc.arraySize > 1) framebuffer.viewMask = stereo::kViewMask;
+      image.framebuffer = device_->CreateFramebuffer(framebuffer, name);
     }
   }
-  if (image.view) {
+  if (image.view && image.right_view) {
+    image.slot = heap_->AllocateTexturePair(*image.texture, *image.view, *image.right_view);
+  } else if (image.view && desc.arraySize <= 1) {
     image.slot = heap_->AllocateTexture(*image.texture, *image.view);
   }
   if (!image.texture || !image.view || (render_target && !image.framebuffer) ||
@@ -251,6 +304,7 @@ bool HostPasses::FinishImage(HostImage& image, const plume::RenderTextureDesc& d
   image.format = desc.format;
   image.flags = desc.flags;
   image.samples = samples;
+  image.layers = desc.arraySize;
   image.serial = ++image_serial_;
   image.layout = plume::RenderTextureLayout::UNKNOWN;
   return true;
@@ -313,10 +367,13 @@ void HostPasses::ReleaseImage(HostImage& image) {
   if (frames_ && image.view) {
     frames_->Retire(std::move(image.view));
   }
+  if (frames_ && image.right_view) {
+    frames_->Retire(std::move(image.right_view));
+  }
   if (image.texture) {
     // Aliases share the allocation until both placements retire.
     if (device_ && !image.alias_bytes) {
-      device_->NoteReleased(TextureBytes(image.width, image.height, 1, image.format, image.samples));
+      device_->NoteReleased(TextureBytes(image.width, image.height, 1, image.format, image.samples) * image.layers);
     }
     if (frames_) {
       frames_->Retire(std::move(image.texture));

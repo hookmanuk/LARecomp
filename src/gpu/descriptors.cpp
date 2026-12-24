@@ -9,6 +9,8 @@
 
 #include "descriptors.h"
 
+#include "stereo.h"
+
 #include <bit>
 
 #include <rex/logging/log_category.h>
@@ -71,6 +73,10 @@ bool BindlessHeap::Initialize(Device& device, FrameRing& frames) {
   free_texture_slots_.reserve(kBindlessTextureCount - kFirstAllocatableTextureSlot);
   for (uint32_t slot = kBindlessTextureCount; slot-- > kFirstAllocatableTextureSlot;) {
     WriteNull(slot, TextureDimension::k2D);
+    if (stereo::On() && slot >= stereo::kFirstPairSlot) {
+      if (slot % 2 == 0) free_texture_pairs_.push_back(slot);
+      continue;
+    }
     free_texture_slots_.push_back(slot);
   }
   slot_in_use_.assign(kBindlessTextureCount, 0);
@@ -280,6 +286,24 @@ uint32_t BindlessHeap::AllocateTexture(const plume::RenderTexture& texture,
   return slot;
 }
 
+uint32_t BindlessHeap::AllocateTexturePair(const plume::RenderTexture& texture,
+                                           const plume::RenderTextureView& left,
+                                           const plume::RenderTextureView& right) {
+  if (!texture_set_ || free_texture_pairs_.empty()) {
+    if (texture_set_ && !reported_full_) {
+      reported_full_ = true;
+      REXLOG_ERROR("[gpu] bindless heap: no free pair of slots for a stereo texture; it is not bound");
+    }
+    return kInvalidBindlessSlot;
+  }
+  const uint32_t slot = free_texture_pairs_.back();
+  free_texture_pairs_.pop_back();
+  slot_in_use_[slot] = 1;
+  texture_set_->setTexture(slot, &texture, plume::RenderTextureLayout::SHADER_READ, &left);
+  texture_set_->setTexture(slot + 1, &texture, plume::RenderTextureLayout::SHADER_READ, &right);
+  return slot;
+}
+
 uint32_t BindlessHeap::AddSampler(const plume::RenderSampler& sampler) {
   if (!sampler_set_) {
     return kInvalidBindlessSlot;
@@ -312,7 +336,12 @@ void BindlessHeap::ReleaseTexture(uint32_t slot, TextureDimension dimension) {
   slot_in_use_[slot] = 0;
   frames_->RetireAction([this, slot, dimension] {
     WriteNull(slot, dimension);
-    free_texture_slots_.push_back(slot);
+    if (stereo::IsPair(slot)) {
+      WriteNull(slot + 1, dimension);
+      free_texture_pairs_.push_back(slot);
+    } else {
+      free_texture_slots_.push_back(slot);
+    }
     reported_full_ = false;
   });
 }

@@ -170,6 +170,7 @@ class FrameLayers {
     kRequesterUiFade = 1u << 3,
     kRequesterVisualCapture = 1u << 4,
     kRequesterXessFrameGeneration = 1u << 5,
+    kRequesterVr = 1u << 6,  // VR fork: the HUD on its own layer in the headset
   };
 
   // What the Scene does for a draw it asked about.
@@ -177,6 +178,7 @@ class FrameLayers {
     kNone,
     kStart,  // the layer starts with this draw: Start() before it is recorded
     kEnd,    // the draw cannot be separated: End() before it is recorded
+    kScene,  // VR fork: belongs to the scene (`to_scene`), with the layer started: into SceneFramebuffer()
   };
 
   enum class Cause : uint8_t {
@@ -280,8 +282,13 @@ class FrameLayers {
   // when the draw is separable and the layer runs; kStart and kEnd ask the Scene to call Start or
   // End before the draw is recorded. In a frame waiting for the pause view's UI target (kPause) the
   // first draw into a target of its kind adopts it, once the target exists.
+  // `to_scene` (VR fork): a draw of the UI phase that is a thing of the world (a marker over a car) or covers the whole
+  // screen (a fade): it stays in the scene, with the game's blend, whether the layer has started or not.
   DrawAction ClassifyDraw(const EdramKey& color0, uint32_t host_samples, uint64_t ps_identity,
-                          PipelineKey& key);
+                          PipelineKey& key, bool to_scene = false);
+  // VR fork, kScene: the framebuffer of the scene kept aside (the underlay) with the draw's own depth target, ready to
+  // be drawn into. Outside a render pass. Null when it could not be made.
+  plume::RenderFramebuffer* SceneFramebuffer(plume::RenderCommandList* list, EdramTargets::Target* depth);
   // kStart: outside a render pass, copies the target's region to the underlay and clears it. A
   // failure ends the frame's layers (the draw is then recorded with the alpha blend it was
   // given: only the alpha channel of a frame without layers differs).
@@ -341,6 +348,8 @@ class FrameLayers {
   enum class Phase : uint8_t { kIdle, kUi, kStarted, kDone, kFailed, kPause };
 
   bool MakePipelines();
+  // VR fork: the underlay back to where the passes read it, after draws into it (kScene).
+  void SceneToRead(plume::RenderCommandList* list);
   // Puts the target back (when the layer started) and ends the frame's layers with `cause`.
   void PutBack(plume::RenderCommandList* list, Cause cause);
   // The underlay and ui images at the region's size; false (logged) when one could not be made.

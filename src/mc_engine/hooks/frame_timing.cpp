@@ -5,6 +5,7 @@
 #ifndef REXGLUE_HAS_XEO3_TARGET
 #include <rex/chrono.h>
 #include "settings/larecomp_settings.h"
+#include "vr/vr.h"
 #include "settings/immortal.h"
 #include <rex/logging/log_category.h>
 #include <rex/kernel/title_runtime.h>
@@ -232,7 +233,7 @@ static void EnforceFrameLimit(bool xell_paced) {
     // stale value is load-bearing; clearing it here keeps the invariant simple.
     static uint64_t next_us = 0;
 
-    if (xell_paced) {
+    if (xell_paced || mcla::vr::Running()) {  // VR fork: the headset paces the game (vr::PaceGameSwap)
         next_us = 0;
         return;
     }

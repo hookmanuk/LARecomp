@@ -990,7 +990,7 @@ private:
     void RestartGame() {
         auto* ui = ui_;
         mcla::RequestGameRestart(*ui, [ui] {
-            ui->ShowMessage(rex::MessageType::kError, "LARecomp",
+            ui->ShowMessage(rex::MessageType::kError, "Midnight Club LA VR",
                             "Could not restart the game. Close and reopen it to use your changes.");
         });
     }

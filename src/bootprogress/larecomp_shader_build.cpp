@@ -44,6 +44,7 @@
 #include "gpu/renderer_fallback.h"  // the words of the compatibility renderer offer (standard library only)
 #include "mc_engine/core/boot_progress.h"
 #include "mc_engine/ui/imgui_theme.h"
+#include "shaderpack/dxc.h"
 #include "shaderpack/builder.h"
 #include "shaderpack/variant_pack.h"
 #include "shaderpack/xex_image.h"
@@ -190,6 +191,7 @@ sp::BuildRequest MakeRequest(const std::filesystem::path& game_root, const std::
 
 sp::BuildResult BuildGuarded(const sp::BuildRequest& request) {
   sp::BuildResult result;
+  sp::SetStereoShaders(mcla::gpu::ShaderPacksAreStereo());  // VR fork: the folder's kind (ShaderPackFolder)
   try {
     result = sp::BuildShaderPacks(request);
   } catch (const std::exception& e) {
@@ -331,7 +333,7 @@ std::string PlayerReason(const sp::BuildResult& result) {
   switch (result.status) {
     case sp::Status::kMissingDxc:
     case sp::Status::kDxilNotSigned:
-      lead = "A file LARecomp needs is missing or damaged: the shader compiler in its D3D12 folder "
+      lead = "A file the game needs is missing or damaged: the shader compiler in its D3D12 folder "
              "(dxcompiler.dll and dxil.dll). Reinstall LARecomp, or copy that folder back from "
              "the download.";
       break;
@@ -345,7 +347,7 @@ std::string PlayerReason(const sp::BuildResult& result) {
     case sp::Status::kTranslateFailed:
     case sp::Status::kCompileFailed:
     case sp::Status::kContractFailed:
-      lead = "The shaders could not be built from your game files. This is a LARecomp bug: "
+      lead = "The shaders could not be built from your game files. This is a bug: "
              "please report it with the log file below.";
       break;
     default:
@@ -648,7 +650,7 @@ void Phase::ShowFailure(rex::ui::IUISystem& ui,
 
   if (!ui.HasWindow()) {
     // Nothing to draw a dialog with: say it plainly and quit (ShowMessage logs it when there is no window).
-    ui.ShowMessage(rex::MessageType::kError, "LARecomp",
+    ui.ShowMessage(rex::MessageType::kError, "Midnight Club LA VR",
                    reason_ + "\n\nThe game needs these shaders to draw. Details: " +
                        PathUtf8(LarecompLogFolder() / "shader_build.txt"));
     if (quit) quit();

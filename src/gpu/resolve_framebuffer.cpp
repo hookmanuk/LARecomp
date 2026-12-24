@@ -2,6 +2,7 @@
 
 #include "device.h"
 #include "format.h"
+#include "stereo.h"
 
 #include <algorithm>
 #include <format>
@@ -57,6 +58,7 @@ plume::RenderFramebuffer* ResolveCache::LevelFramebuffer(Product& p, uint32_t le
     const plume::RenderTextureView* views[1] = {p.level_views[level].get()};
     plume::RenderFramebufferDesc desc(textures, 1);
     desc.colorAttachmentViews = views;
+    if (p.layers == stereo::kLayers) desc.viewMask = stereo::kViewMask;  // VR fork: both eyes at once
     p.level_framebuffers[level] = device_->CreateFramebuffer(desc, "resolve product level");
     if (!p.level_framebuffers[level]) edram_->RecordOutputFailure(output_fallback::Kind::kResolve);
   }

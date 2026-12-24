@@ -289,6 +289,12 @@ class Scene {
   bool last_frame_had_scene() const { return last_frame_had_scene_; }
   void NotePresentedPicture(const TextureFetch& front);
   bool last_picture_is_scene() const { return last_picture_is_scene_; }
+  // VR fork: the last frame is a movie (or another flat picture) although the game composed it as a scene: it has the
+  // composite marker, and hardly a draw with the camera's perspective (the game's movies: a handful, a scene: hundreds).
+  bool last_frame_is_flat() const { return last_frame_had_scene_ && last_frame_eye_draws_ < 16; }
+  // VR fork: the serial (vr/vr.h NoteFrameEnd) of the frame whose draws come now.
+  void SetVrFrame(uint32_t serial) { vr_frame_ = serial; }
+  uint32_t last_frame_eye_draws() const { return last_frame_eye_draws_; }
   // Final report (at renderer shutdown).
   void Finish();
 
@@ -838,6 +844,14 @@ class Scene {
   bool scene_marker_seen_ = false;
   bool last_frame_had_scene_ = false;
   bool last_picture_is_scene_ = false;
+  uint32_t vr_frame_ = 1;
+  bool ui_model_logged_ = false;
+  // VR fork: a 3D object of the UI (the pause menu's card), drawn with the world's camera, as the game's own camera sees
+  // it: the HUD's panel is a flat picture of the game's view, and the headset's wide field of view made it a third of
+  // its size there and moved it with the head. The draw's constants with its matrix (c8-c11) put right.
+  void PutUiModelInGameView(const ConstantBanks::Banks& banks, PreparedDraw& d);
+  uint32_t eye_draws_ = 0;  // VR fork: the frame's draws that differ between the eyes
+  uint32_t last_frame_eye_draws_ = 0;
   mc::frame::PictureVersion scene_picture_;
   mc::frame::PictureVersion copied_picture_;
   std::optional<EdramKey> picture_copy_target_;

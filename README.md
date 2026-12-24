@@ -1,3 +1,55 @@
+# Midnight Club LA VR
+
+**Play Midnight Club: Los Angeles in a PC VR headset**, from the driver's seat, in full stereo 3D with head tracking.
+
+This is a modified version of [LARecomp](https://github.com/mzzvxm/LARecomp). It is not made or supported by the LARecomp team, so please don't report its problems to them.
+
+### What you need
+
+- Windows 10 or 11 (64-bit) and a graphics card with Vulkan
+- A PC VR headset that works with OpenXR, for example through SteamVR
+- A controller
+- Your own Xbox 360 disc image (`.iso`) of the **Complete Edition**, USA/Europe
+- About 20 GB of free disk space
+
+### Install and play
+
+1. Download the Windows zip from the [latest release](../../releases/latest) and unzip it to a folder with a short path, such as `C:\Games`.
+2. Connect the headset and start SteamVR.
+3. Run **Midnight Club LA VR.exe** and choose your disc image. The first run builds the game on your PC, which takes 10 to 40 minutes. If Microsoft's C++ Build Tools are missing, it installs them first.
+4. After that, the same program starts the game straight away.
+
+The release contains no game files. The program is not signed, so Windows may warn you the first time: choose **More info > Run anyway**.
+
+### In the headset
+
+- **Start** opens the pause menu and recentres the view.
+- **The view button** changes the camera. The dashboard view is the default, and the camera stays fixed to the car.
+- **Back** opens the full map, once you are a little way into the career.
+- **Settings > VR** has recentre, resolution and a frame rate cap. If the game stutters, lower the resolution first.
+- **Settings > Gameplay > Cockpit** moves the seat.
+
+### What doesn't work in VR
+
+- The car's mirrors and the on-screen rear view are off.
+- Upscaling, frame generation, HDR, FXAA/SMAA and most of LARecomp's added lighting effects are off. Their menu options are greyed out.
+
+To play on a monitor instead, start the program with `--flat`.
+
+### Building a release
+
+Build the project as described under [Building](#building), with Vulkan. After updating the submodules, apply the VR changes to plume:
+
+```powershell
+git -C thirdparty/plume am ../patches/plume-vr.patch
+```
+
+Put `openxr_loader.dll` beside `larecomp.exe`, then run [`packaging/windows/package.ps1`](packaging/windows/package.ps1) with `-Version`, `-Sdk` (LAR-RXSDK's install folder) and `-Llvm` (an LLVM folder).
+
+**Everything below is LARecomp's own README.** Its launcher and downloads install the original game port, without VR.
+
+---
+
 <p align="center">
   <a href="https://larecomp.com">
     <picture>

@@ -2,6 +2,9 @@
 
 #include "dxc.h"
 
+#include "stereo_transform.h"
+
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -285,9 +288,14 @@ std::string ReadVersion(IDxcCompiler3* compiler) {
 // native/tools/build_shader_pack_v8.py; "-Fo <file>" and the file path are the
 // parts a memory buffer does not need).
 std::vector<std::wstring> BuildArguments(const CompileRequest& request, bool spirv) {
+  const bool stereo = spirv && StereoShaders();
   std::vector<std::wstring> args;
   args.emplace_back(L"-T");
-  args.emplace_back(request.stage == ShaderStage::kVertex ? L"vs_6_0" : L"ps_6_0");
+  if (stereo) {
+    args.emplace_back(request.stage == ShaderStage::kVertex ? L"vs_6_1" : L"ps_6_1");
+  } else {
+    args.emplace_back(request.stage == ShaderStage::kVertex ? L"vs_6_0" : L"ps_6_0");
+  }
   args.emplace_back(L"-E");
   args.emplace_back(L"main");
   if (spirv) {
@@ -308,6 +316,13 @@ std::vector<std::wstring> BuildArguments(const CompileRequest& request, bool spi
 // ---------------------------------------------------------------------------
 // Public helpers
 // ---------------------------------------------------------------------------
+
+namespace {
+std::atomic<bool> g_stereo_shaders{false};
+}  // namespace
+
+void SetStereoShaders(bool on) { g_stereo_shaders.store(on, std::memory_order_release); }
+bool StereoShaders() { return g_stereo_shaders.load(std::memory_order_acquire); }
 
 std::string_view StageProfile(ShaderStage stage) {
   return stage == ShaderStage::kVertex ? "vs_6_0" : "ps_6_0";
@@ -465,9 +480,18 @@ DxcStatus DxcWorker::Impl::Compile(const CompileRequest& request, bool spirv,
   // UTF-8 stated outright: with 0 dxc would read non-ASCII bytes in the player's
   // ANSI code page, and the pack must not depend on it. (The HLSL the generator
   // writes is plain ASCII; all 2333 files of the v8 tree were checked.)
+  std::string stereo_text;
+  std::string_view text = request.hlsl;
+  if (spirv && StereoShaders()) {
+    stereo_text.assign(request.hlsl);
+    if (!TransformStereo(stereo_text, request.stage == ShaderStage::kVertex)) {
+      return Failure(DxcError::kCompileFailed, std::format("no stereo form of {}: its text is not the translator's", label));
+    }
+    text = stereo_text;
+  }
   DxcBuffer source{};
-  source.Ptr = request.hlsl.data();
-  source.Size = request.hlsl.size();
+  source.Ptr = text.data();
+  source.Size = text.size();
   source.Encoding = DXC_CP_UTF8;
 
   ComPtr<IDxcResult> result;

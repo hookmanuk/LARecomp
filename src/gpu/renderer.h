@@ -302,6 +302,9 @@ class Renderer final : public RenderThread::Executor {
   // frame can be generated, the generated one) painted into a pair of present images and handed to the
   // pacer, which presents them (ExecutePresent's second half).
   void ExecutePresentGenerated(PresentSource source);
+  // VR fork: the present of a guest or idle frame while the headset runs: the finished picture goes to the headset and
+  // nothing to the window (a windowed present behind the headset's now and then stalled the GPU's queue).
+  void ExecutePresentVr(PresentSource source);
   // True when the pair holds a generated image as well as the real one.
   bool RecordGeneratedPresent(plume::RenderCommandList* list, uint32_t slot,
                               const FrameGeneration::Pair& pair, PresentSource source);
@@ -470,6 +473,11 @@ class Renderer final : public RenderThread::Executor {
   plume::RenderHdrMetadata hdr_metadata_;
   PresentOutput present_output_ = PresentOutput::kSdr;  // adopted mode, retained across chain loss
   HostImage sdr_transport_image_;
+  void ReleaseVrPicture();
+  HostImage vr_picture_;      // VR fork: the finished picture on its way to the headset
+  bool vr_flat_frame_ = false;
+  std::unique_ptr<plume::RenderFramebuffer> vr_eyes_[2];  // in stereo: each eye's layer alone (the launcher's overlay)
+  uint32_t vr_pose_ = 0;      // the pose serial of the guest frame presented last (PresentRecord::vr_pose)
   bool sdr_transport_image_failed_ = false;
   float sdr_transport_white_ = 0.0f;
   // The HUD fade (ApplyUiFade): the move in progress, the cvar's value last seen, whether this asked

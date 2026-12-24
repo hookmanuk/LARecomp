@@ -187,6 +187,25 @@ class AppSettings final : public rex::SettingOwner {
       "MCLA_MAX_FRAME_MS environment variable, when set, wins (as a fixed number).",
       &IsValidStepCap, "is neither adaptive nor a number of milliseconds", rex::kDebugOnly};
 
+  // VR fork (src/vr).
+  REX_SETTING(bool, vr, false,
+              "Play in a PC VR headset through OpenXR. Uses the Vulkan renderer. Read at start.",
+              rex::kRequiresRestart);
+  REX_SETTING(rex::i32, vr_frame_cap, 1,
+              "VR: one game frame for this many headset frames (1 is the headset's full rate, 2 is half). Live.",
+              rex::Range{1, 4});
+  REX_SETTING(rex::f64, mcla_vr_world_scale, 1.0,
+              "VR: game units for each metre of head movement. Below 1 the world looks larger. Live.",
+              rex::Range{0.25, 4.0});
+  REX_SETTING(rex::f64, vr_resolution, 100.0,
+              "VR: the picture's size in percent of what the headset asks for, per direction. Live.", rex::Range{25.0, 200.0});
+  REX_SETTING(rex::i32, vr_view, 1,
+              "VR: the driving view a career starts with: 0 bumper, 1 dashboard, 2 to 4 behind the car. Follows the view "
+              "last chosen in VR.",
+              rex::Range{0, 4});
+  REX_SETTING(bool, mcla_vr_camera_log, false,
+              "VR, development: log the main camera's calls every two seconds.", rex::kDebugOnly);
+
   // rmr::kDefaultPort (mc_engine/online/rate_my_ride/rmr_protocol.h); rmr_client.cpp static_asserts the two agree.
   REX_SETTING(rex::i32, rmr_server_port, 31002,
               "TCP port of the Rate My Ride server when it runs on the relay host "
@@ -227,6 +246,12 @@ constinit inline auto& mcla_test_xell_wrap = g_app.mcla_test_xell_wrap;
 constinit inline auto& mcla_test_xess_sr = g_app.mcla_test_xess_sr;
 constinit inline auto& mcla_test_xess_present_capture = g_app.mcla_test_xess_present_capture;
 constinit inline auto& frame_step_cap = g_app.frame_step_cap;
+constinit inline auto& vr = g_app.vr;
+constinit inline auto& vr_frame_cap = g_app.vr_frame_cap;
+constinit inline auto& mcla_vr_world_scale = g_app.mcla_vr_world_scale;
+constinit inline auto& vr_resolution = g_app.vr_resolution;
+constinit inline auto& vr_view = g_app.vr_view;
+constinit inline auto& mcla_vr_camera_log = g_app.mcla_vr_camera_log;
 constinit inline auto& rmr_server_port = g_app.rmr_server_port;
 
 }  // namespace larecomp::settings

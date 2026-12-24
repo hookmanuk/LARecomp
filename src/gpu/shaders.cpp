@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <span>
 #include <string>
@@ -24,8 +25,11 @@
 #include "native_gfx/shader_identity.h"
 #include "os/file_replace.h"
 #include "shaderpack/pack_format.h"
+#include "shaderpack/stereo_transform.h"
 #include "shaderpack/variant_chain.h"
 #include "shaderpack/variant_pack_format.h"
+#include "stereo.h"
+#include "vr/vr.h"
 
 namespace mcla::gpu {
 
@@ -134,6 +138,13 @@ std::filesystem::path ShaderStore::DefaultPackFolder() {
   return beside;  // neither can be written: the build reports it, with this path
 }
 
+bool ShaderStore::StereoPacks() { return stereo::g_decided ? stereo::On() : mcla::vr::StereoRequested(); }
+
+std::filesystem::path ShaderStore::StereoFolder(const std::filesystem::path& folder) {
+  const std::string name = std::format("stereo_v{}", larecomp::shaderpack::kStereoTransformVersion);
+  return !StereoPacks() || folder.filename() == name ? folder : folder / name;
+}
+
 std::filesystem::path ShaderStore::BuildFolder(const std::filesystem::path& configured) {
   if (std::filesystem::path dir = CvarPackFolder(); !dir.empty()) {
     return dir;
@@ -145,7 +156,7 @@ std::vector<std::filesystem::path> ShaderStore::SearchFolders(
     const std::filesystem::path& configured) {
   std::vector<std::filesystem::path> folders;
   if (std::filesystem::path dir = CvarPackFolder(); !dir.empty()) {
-    folders.push_back(std::move(dir));
+    folders.push_back(StereoFolder(dir));
     return folders;
   }
   if (!configured.empty()) {
@@ -162,6 +173,9 @@ std::vector<std::filesystem::path> ShaderStore::SearchFolders(
   const std::filesystem::path legacy = rex::platform::GetExecutableFolder() / "assets";
   if (std::find(folders.begin(), folders.end(), legacy) == folders.end()) {
     folders.push_back(legacy);
+  }
+  if (StereoPacks()) {
+    for (std::filesystem::path& folder : folders) folder = StereoFolder(folder);
   }
   return folders;
 }

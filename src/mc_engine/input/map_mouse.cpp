@@ -594,6 +594,11 @@ bool MapScreenTakesInput() {
     return g_map_takes_input.load(std::memory_order_relaxed);
 }
 
+bool MapScreenUp() {
+    const uint64_t last = g_map_tick_stamp.load(std::memory_order_relaxed);
+    return last != 0 && g_frame_counter.load(std::memory_order_relaxed) <= last + 2;
+}
+
 bool MapMouseWantsPointer() {
     return g_map_wants_pointer.load(std::memory_order_relaxed);
 }
@@ -834,6 +839,7 @@ bool MCLA_MapCursorSweepNullGuard(PPCRegister& r31, PPCRegister& r30,
 void InitMapMouse() {}
 void TickMapMouse() {}
 bool MapScreenTakesInput() { return false; }
+bool MapScreenUp() { return false; }
 bool MapMouseWantsPointer() { return false; }
 bool MapMouseHidesCursor() { return false; }
 void Hook_MapInputTick(PPCRegister&, PPCRegister&) {}

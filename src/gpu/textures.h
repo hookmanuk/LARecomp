@@ -218,7 +218,8 @@ class TextureViews {
   // (logged by the caller).
   uint32_t Slot(Device& device, BindlessHeap& heap, const plume::RenderTexture& texture,
                 plume::RenderFormat format, uint32_t levels, uint16_t host_swizzle,
-                const char* name);
+                const char* name, uint32_t layers = 1);
+  // VR fork (stereo.h): with `layers` 2 the slot is a pair, the left eye's and the right eye's next to it.
   // Hands every slot back to the heap (deferred by the FrameRing) and retires
   // the views. The texture they name must be retired after this.
   void Release(FrameRing& frames, BindlessHeap& heap);
@@ -231,6 +232,7 @@ class TextureViews {
     uint16_t host_swizzle = 0;
     uint32_t levels = 0;
     std::unique_ptr<plume::RenderTextureView> view;
+    std::unique_ptr<plume::RenderTextureView> right_view;
     uint32_t slot = kInvalidBindlessSlot;
   };
   std::vector<View> views_;

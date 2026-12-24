@@ -22,6 +22,8 @@
 #include <rex/logging/log_category.h>
 #include <rex/memory/mapped_ptr.h>
 
+#include "vr/vr.h"
+
 #if defined(_M_X64) || defined(__x86_64__)
 #include <emmintrin.h>
 #endif
@@ -1364,6 +1366,7 @@ void GuestCapture::Present(const uint8_t* base, uint32_t device, uint32_t front_
       r->target_qpc = xell_paced ? 0 : target.Qpc();
       if (!xell_paced && target.SkippedRefresh()) r->flags |= kPresentSkippedRefresh;
       r->update_seq = update_seq;
+      r->vr_pose = mcla::vr::NoteFrameEnd();
       r->tag = tag;
       StoreNextTrafficFrame(*r, next_traffic);
       r->xell_frame = xell_frame;

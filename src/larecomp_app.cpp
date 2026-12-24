@@ -41,6 +41,8 @@ rex::kernel::RecompiledModule& GetRecompiledModule();
 #include "settings/cli_rules.h"
 #include "settings/input_defaults.h"
 #include "settings/larecomp_settings.h"
+#include "vr/vr.h"
+#include "vr/vr_menu_rules.h"
 #if defined(LARECOMP_MAC_NATIVE_ONLY)
 #include "settings/mac_renderer.h"
 #endif
@@ -562,7 +564,7 @@ void LarecompApp::ApplyStartupDefaults(rex::SettingsRegistry&) {
   // window "<app name> [rexglue-v<version>-<config>]"; a non-empty title here keeps that build label out, on both renderers and
   // every platform (the SDK's SDL window takes it at creation). A ui.title in larecomp.toml, the environment or the command line
   // still wins, as it is a higher layer.
-  def("ui.title", "LARecomp");
+  def("ui.title", LARECOMP_PRODUCT_NAME);
 
   // The relay online play uses until the player picks another one: LARecomp's server, the host the default server list
   // (online_master_server) is on. Rate My Ride, the leaderboards and the weekly tournament go to the same host while online is
@@ -840,6 +842,15 @@ rex::Result<void> LarecompApp::OnInit() {
     if (!window) {
       return rex::Err(rex::ErrorCategory::kRuntime, "the Plume renderer needs the window and it is not open");
     }
+    // VR fork: what makes one eye's picture (an upscaler, frame generation, the post anti-aliasing) or a window's (HDR) is
+    // held off while the headset runs. The player's own choices stay in the file.
+    static constexpr std::pair<const char*, const char*> kVrHolds[] = {
+        {"mcla_gpu_hdr", "off"}, {"mcla_gpu_frame_generation", "off"}, {"mcla_gpu_upscaler", "off"},
+        {"mcla_gpu_fsr", "false"}, {"mcla_gpu_aa", "off"},
+        {"rearview", "false"}};  // the HUD's mirror is drawn for the left eye only
+    if (mcla::vr::Requested()) {
+      for (const auto& [name, value] : kVrHolds) larecomp::SetCvarForPreset(name, value);
+    }
     // CHECK (L5/L6): mcla::gpu::Startup(IUISystem&, const NativeWindow&) is the new signature (was window, app_context, drawer).
     if (!mcla::gpu::Startup(GetUI(), *window)) {
       // The box (renderer.cpp Startup) has told the player why: no second one from the SDK, and this is not a crash. A player who took
@@ -853,6 +864,22 @@ rex::Result<void> LarecompApp::OnInit() {
     }
     // Device startup and the RT benchmark have supplied the facts for the first-start preset.
     mcla::gpu::gfx_preset::Start(preset_file_facts_, settings_config_path_);
+    if (mcla::vr::Requested()) {
+      if (mcla::vr::Running()) {
+        // The new effects read one eye's scene: the console's own picture, and of ENHANCED what holds for both eyes.
+        const bool held = mcla::gpu::gfx_preset::SetSessionPreset(mcla::gpu::gfx_preset::Preset::kVanilla);
+        for (const auto& [name, value] : {std::pair{"disable_dof", "true"}, std::pair{"disable_motion_blur", "true"}}) {
+          larecomp::SetCvarForPreset(name, value);
+        }
+        for (const std::string_view name : mcla::vr::kPresetRowsInVr) larecomp::RestoreCvarForPreset(name, false);
+        if (larecomp::settings::mcla_gpu_anisotropy.Get() == "game") {  // cheap, and the road needs it in a headset
+          larecomp::SetCvarForPreset("mcla_gpu_anisotropy", "16");
+        }
+        REXLOG_INFO("VR: the effects made for one picture are held off ({})", held ? "vanilla" : "the preset refused");
+      } else {
+        for (const auto& [name, value] : kVrHolds) larecomp::RestoreCvarForPreset(name, false);
+      }
+    }
   }
 #endif
 
@@ -910,6 +937,9 @@ void LarecompApp::StartOverlays() {
 #endif
   overlays.push_back({"chat", chat_key, static_cast<Hotkey>(&mcla::ui::MakeHotkey<&larecomp::ChatKeyPressed>)});
   overlays.push_back({"friends", {rex::VirtualKey::kF6}, static_cast<Hotkey>(&mcla::ui::MakeHotkey<&larecomp::FriendsKeyPressed>)});
+  if (mcla::vr::Requested()) {
+    overlays.push_back({"vr_recenter", {rex::VirtualKey::kF8}, static_cast<Hotkey>(&mcla::ui::MakeHotkey<&mcla::vr::Recenter>)});  // VR fork
+  }
   overlays.push_back({"map_warp", {rex::VirtualKey::kF9}, static_cast<Hotkey>(&mcla::ui::MakeHotkey<&MapWarpKeyPressed>)});
 #if defined(LARECOMP_HAS_GPU)
   // The keys of the Plume renderer (they do nothing without it): F2 texture dump, F10 raw frame trace, F11 RenderDoc capture.
@@ -977,8 +1007,8 @@ void LarecompApp::MoveUserDataIfNeeded() {
   { std::ofstream(marker) << documents.string() << '\n'; }
   LARECOMP_APP_WARN("Game data: '{}' cannot be written; user data moved to '{}', {} item(s) copied", documents.string(),
                     fallback.string(), copied);
-  GetUI().ShowMessage(rex::MessageType::kWarning, "LARecomp",
-                      "LARecomp cannot save to\n" + documents.string() + "\n\nYour saves are kept in\n" + fallback.string() +
+  GetUI().ShowMessage(rex::MessageType::kWarning, LARECOMP_PRODUCT_NAME,
+                      "The game cannot save to\n" + documents.string() + "\n\nYour saves are kept in\n" + fallback.string() +
                           "\ninstead, and the ones already there were copied over. Nothing else to do.");
 }
 
@@ -1279,14 +1309,14 @@ bool LarecompApp::SwitchToCompatibilityRenderer() {
   if (!written) {
     LARECOMP_APP_ERROR("[renderer] could not write {} to {}: the compatibility renderer is not set", fb::ConfigLine(driver),
                        larecomp::profiles::Utf8FromPath(config));
-    GetUI().ShowMessage(rex::MessageType::kError, "LARecomp", fb::ManualText(driver, false));
+    GetUI().ShowMessage(rex::MessageType::kError, LARECOMP_PRODUCT_NAME, fb::ManualText(driver, false));
     return false;
   }
   LARECOMP_APP_INFO("[renderer] the compatibility renderer is set ({} in {}); starting the game again", fb::ConfigLine(driver),
                     larecomp::profiles::Utf8FromPath(config));
   if (!mcla::RelaunchGame()) {
     LARECOMP_APP_ERROR("[renderer] the compatibility renderer is set, but the game could not be started again");
-    GetUI().ShowMessage(rex::MessageType::kError, "LARecomp", fb::ManualText(driver, true));
+    GetUI().ShowMessage(rex::MessageType::kError, LARECOMP_PRODUCT_NAME, fb::ManualText(driver, true));
     return false;
   }
   return true;
@@ -1314,7 +1344,7 @@ bool LarecompApp::OfferCompatibilityRendererAfterCrashes() {
 #if defined(LARECOMP_HAS_GPU)
   fb::TwoButtonBox own;
   own.icon = fb::BoxIcon::kWarning;
-  own.title = "LARecomp";
+  own.title = LARECOMP_PRODUCT_NAME;
   own.body = fb::UnfinishedStartsText(unfinished);
   own.action = std::string(fb::kButtonText);
   own.way_out = std::string(fb::kKeepTryingText);
@@ -1327,7 +1357,7 @@ bool LarecompApp::OfferCompatibilityRendererAfterCrashes() {
   if (!answer) {  // no box of ours (not Windows, no GPU part in this build, or it could not be built): the SDK's
     rex::ui::ChoiceConfig box;
     box.type = rex::MessageType::kWarning;
-    box.title = "LARecomp";
+    box.title = LARECOMP_PRODUCT_NAME;
     box.body = fb::UnfinishedStartsText(unfinished);
     box.buttons = {std::string(fb::kButtonText), std::string(fb::kKeepTryingText)};
     if (const auto sdk_answer = GetUI().ShowChoice(box)) {

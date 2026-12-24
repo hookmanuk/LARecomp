@@ -35,7 +35,9 @@ enum ActionId {
     kActionDebugOpenSettings, kActionDebugTelemetry,
     kActionKeyboardPage,
     // RESET on the camera pages: the page's settings go back to their defaults.
-    kActionResetChaseCamera, kActionResetCockpitCamera
+    kActionResetChaseCamera, kActionResetCockpitCamera,
+    // VR fork: the VR page's RECENTER.
+    kActionVrRecenter
 };
 
 // Which renderer a row belongs to. The renderer is a restart-only choice, so

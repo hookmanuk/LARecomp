@@ -1488,6 +1488,9 @@ static void ApplyBoomAdjust(const PPCRegister& r1, const PPCRegister& r31, PPCVR
     ToLanes(v62, FromOrbit(l));
 }
 
+void VrNoteMount(uint32_t boom, const float* pos, const float* look);  // VR fork: hooks/vr_camera.cpp
+constexpr float kVrSeatForward = 0.20f;  // metres; VR fork: only what the VR view is held to, the flat game keeps its seat
+
 void Hook_CameraBoomLook(const PPCRegister& r1, PPCRegister& r31, PPCVRegister& v127, PPCVRegister& v62) {
     // Both registers were loaded from (or stored to) these slots a few instructions back; if they disagree the lane order or the site is wrong.
     const uint32_t sp = r1.u32;
@@ -1496,6 +1499,27 @@ void Hook_CameraBoomLook(const PPCRegister& r1, PPCRegister& r31, PPCVRegister& 
         static std::atomic<bool> told{false};
         if (!told.exchange(true)) MC_ERROR("[cam-look] camBoomCS: v127/v62 do not match r1+0x70/0x80, the camera is left alone");
         return;
+    }
+    // VR fork: where a camera mounted on the car sits in its body at rest: the car's own numbers (tune+32 and +48), which the
+    // game then moves as the car accelerates and brakes, with the player's placement.
+    uint8_t mounted = 0;
+    if (r31.u32 && SafeReadGuest(r31.u32 + kBoomMounted, 1, &mounted) && mounted) {
+        if (const uint32_t tune = ReadGuestU32(r31.u32 + 240)) {
+            larecomp::camorbit::V3 p = ToOrbit(ReadVec3(tune + 32)), l = ToOrbit(ReadVec3(tune + 48));
+            if (CurrentCameraRig() == 1) {
+                larecomp::camorbit::CockpitAdjust a;
+                a.height = static_cast<float>(larecomp::settings::cam_cockpit_height.Get());
+                a.forward = static_cast<float>(larecomp::settings::cam_cockpit_forward.Get());
+                a.side = static_cast<float>(larecomp::settings::cam_cockpit_side.Get());
+                a.tilt = static_cast<float>(larecomp::settings::cam_cockpit_tilt.Get()) * 0.0174532925f;
+                // The game's seat is far enough back that a headset's tall view shows where the driver's arms end. A bike's seat
+                // is on its middle line (x = 0) and stays.
+                if (std::fabs(p.x) > 0.05f) a.forward += kVrSeatForward;
+                larecomp::camorbit::ApplyCockpitAdjust(p, l, a);
+            }
+            const Vec3 pos = FromOrbit(p), look = FromOrbit(l);
+            VrNoteMount(r31.u32, &pos.x, &look.x);
+        }
     }
     ApplyBoomAdjust(r1, r31, v127, v62);  // the player's placement first, the mouse's turn over it
     BoomMouseLook(r1, r31, v127, v62);

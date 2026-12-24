@@ -2,6 +2,7 @@
 
 #include "draw_state.h"
 #include "edram.h"
+#include "stereo.h"
 
 namespace mcla::gpu {
 
@@ -34,6 +35,7 @@ struct DrawTargetScale {
   uint32_t host_samples = 1;
   uint32_t msaa_guest = 0;  // nonzero when the first target follows the host MSAA level
   bool scene = false;      // the first target takes the scene's separate scale
+  uint32_t layers = 1;     // VR fork (stereo.h): 2, the draw is made for both eyes
   bool operator==(const DrawTargetScale&) const = default;
 };
 
@@ -57,6 +59,7 @@ DrawTargetScale DrawScale(Targets& edram, const XenosState& state, uint32_t colo
   }
   result.scene = Targets::IsSceneKey(first) && edram.SceneApart();
   result.scale = edram.ScaleOf(first, size_bits);
+  if (stereo::On()) result.layers = edram.LayersOf(first, size_bits);
   return result;
 }
 

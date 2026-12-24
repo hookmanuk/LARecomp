@@ -11,6 +11,8 @@
 
 #include "mc_engine/cinematic/capture_mode.h"
 #include "settings/immortal.h"
+#include "vr/vr.h"
+#include "vr/vr_plume.h"
 
 #include <algorithm>
 #include <atomic>
@@ -60,6 +62,7 @@
 #include "rt_bench.h"
 #include "rt_tier.h"
 #include "shutdown_rules.h"
+#include "stereo.h"
 #include "swap_chain_rules.h"
 #include "side_view_ui_map.h"
 #include "native_window.h"
@@ -111,6 +114,19 @@ mcla::gpu::PresentPacingAvailability g_guest_presenting;
 std::atomic<uint64_t> g_next_present_update{0};
 // gpu.h SetNextPresentTag (capture mode): the tag OnGuestSwap hands the next present.
 std::atomic<uint64_t> g_next_present_tag{0};
+
+// VR fork: the 16:9 rectangle with as many pixels as the headset asks for in an eye. The game's picture is 16:9 in pixels
+// at any scale, and the eye's view (about square) is squeezed into it.
+mc::frame::Rect VrFrame() {
+  uint32_t width = 0, height = 0;
+  mc::frame::Rect frame{};
+  if (mcla::vr::EyeSize(width, height)) {
+    const double pixels = double(width) * double(height);
+    frame.w = uint32_t(std::lround(std::sqrt(pixels * 16.0 / 9.0)));
+    frame.h = uint32_t(std::lround(std::sqrt(pixels * 9.0 / 16.0)));
+  }
+  return frame;
+}
 
 void PublishWindowSize(uint32_t width, uint32_t height) {
   g_window_size.store(uint64_t(width) << 32 | height, std::memory_order_relaxed);
@@ -277,8 +293,11 @@ bool Renderer::Initialize(const rex::NativeWindow& window, const Options& option
                     kAssumedScreenWidth, kAssumedScreenHeight);
       }
     }
+    if (mcla::vr::Running()) {
+      mc::ultrawide::SetWindowSize(std::max(width, 1u), std::max(height, 1u));  // VR fork: the eye's shape from here on
+    }
     // The picture's frame in the window (ASPECT RATIO): "the screen" the scale measures is its 16:9 area.
-    const mc::frame::Rect frame = mc::ultrawide::FrameFor(width, height);
+    const mc::frame::Rect frame = mcla::vr::Running() ? VrFrame() : mc::ultrawide::FrameFor(width, height);
     render_scale_ = ChooseStartRenderScale(frame.w, frame.h, [&](Scale wanted) {
       return device_.AdmitLargeOutput(wanted, width, height);
     });
@@ -539,6 +558,7 @@ bool Renderer::Initialize(const rex::NativeWindow& window, const Options& option
     // (frame_layers.h). Not wanted, they make nothing and touch no draw; a failure to make them
     // leaves the HDR output on the front buffer (stage 1), which is not a reason to stop.
     layers_.Request(FrameLayers::kRequesterHdr, swap_chain_.hdr());
+    layers_.Request(FrameLayers::kRequesterVr, stereo::On());  // VR fork: the HUD on its own layer
     const bool layers_ok = layers_.Initialize(passes_, edram_, pass_timing_);
     scene_.SetFrameLayers(&layers_);  // a draw is touched only while the layers are active
     if (swap_chain_.hdr()) {
@@ -675,6 +695,7 @@ bool Renderer::Initialize(const rex::NativeWindow& window, const Options& option
     layers_.Shutdown();
     overlay_.Shutdown();
     present_.Shutdown();
+    ReleaseVrPicture();
     post_.Shutdown();
     vram_.Shutdown();
     textures_.Shutdown();
@@ -767,7 +788,7 @@ bool Renderer::AttachShaderPacks(const std::filesystem::path& folder) {
   }
   {
     const hitch::WorkerScope attach(hitch::Work::kShaderPack);
-    if (!shaders_.Attach(ShaderStore::BuildFolder(folder))) {
+    if (!shaders_.Attach(ShaderStore::StereoFolder(ShaderStore::BuildFolder(folder)))) {
       return false;
     }
   }
@@ -1036,6 +1057,7 @@ bool Renderer::Shutdown(bool fast_exit) {
   if (!join_if_alive("joining the present pipeline builder", [this] { present_.Shutdown(); })) return true;
   if (!join_if_alive("joining the post pipeline builder", [this] { post_.Shutdown(); })) return true;
   passes_.ReleaseImage(sdr_transport_image_);
+  ReleaseVrPicture();
   clock.Stage("the texture and resolve memory");
   vram_.Shutdown();
   textures_.Shutdown();
@@ -1312,6 +1334,8 @@ void Renderer::ExecuteRecord(const RecordHeader& header, const uint8_t* payload,
       present_target_ = record.target_qpc;
       present_skipped_refresh_ = (record.flags & kPresentSkippedRefresh) != 0;
       present_update_seq_ = record.update_seq;
+      vr_pose_ = record.vr_pose;
+      scene_.SetVrFrame(record.vr_pose + 1);  // the draws after it are the next frame's
       present_xell_paced_ = (record.flags & kPresentXeLLPaced) != 0;
       ExecutePresent(PresentSource::kGuest);
       ApplyTrafficFrame(header, payload, ao_);
@@ -2355,6 +2379,11 @@ void Renderer::ExecutePresent(PresentSource source) {
     guest_has_presented_ = true;
     last_guest_present_ = std::chrono::steady_clock::now();
   }
+  if (mcla::vr::Running()) {
+    pacing_attempt.NoSurface();
+    ExecutePresentVr(source);
+    return;
+  }
   if (StartsSwapChainBoundaryAtPresent(frames_.is_open(), source == PresentSource::kGuest)) {
     // OnIdle already applied the settings before asking for its present.
     ApplySwapChainSettings();
@@ -3011,6 +3040,138 @@ void Renderer::ExecutePresentGenerated(PresentSource source) {
   tail_open_ = false;
 }
 
+void Renderer::ReleaseVrPicture() {
+  for (auto& eye : vr_eyes_) {
+    if (eye) frames_.Retire(std::move(eye));
+  }
+  passes_.ReleaseImage(vr_picture_);
+}
+
+void Renderer::ExecutePresentVr(PresentSource source) {
+  // The picture is the game's own image, whole: 16:9 in pixels, whatever shape it is shown in (an eye's view is squeezed
+  // into it as a wide window's is, mc_engine/display/ultrawide.h).
+  const uint32_t width = edram_.resolution_scale().Edge(kAssumedScreenWidth);
+  const uint32_t height = edram_.resolution_scale().Edge(kAssumedScreenHeight);
+  const bool stereo = stereo::On();
+  if (vr_picture_.width != width || vr_picture_.height != height) {
+    ReleaseVrPicture();
+  }
+  if (!(stereo ? passes_.EnsureStereoImage(vr_picture_, width, height, plume::RenderFormat::R8G8B8A8_UNORM, "VR picture")
+               : passes_.EnsureImage(vr_picture_, width, height, plume::RenderFormat::R8G8B8A8_UNORM, "VR picture"))) {
+    SubmitFrameWithoutPresent();
+    ++skipped_;
+    return;
+  }
+  plume::RenderCommandList* list = OpenFrameList();
+  if (!list) {
+    ++skipped_;
+    return;
+  }
+  const uint32_t slot = frames_.slot();
+  markers_.Pop(list, PerfMarkers::kPhase);  // Scene
+  markers_.Push(list, "EndOfFrame", PerfMarkers::kPhase);
+  scene_.EndFrame(list);
+  markers_.Pop(list, PerfMarkers::kPhase);
+  overlay_.Prepare(list, slot);
+  pass_timing_.Mark(list, "present");
+  markers_.Push(list, "Present", PerfMarkers::kPhase);
+  const bool flat_frame = stereo && scene_.last_frame_is_flat();  // a movie: on the flat screen, at its 16:9
+  const bool scene_picture = scene_.last_picture_is_scene() && !flat_frame;
+  if (flat_frame != vr_flat_frame_) {
+    vr_flat_frame_ = flat_frame;
+    REXLOG_INFO("VR: {} ({} draws differ between the eyes)", flat_frame ? "a movie, on the flat screen" : "the 3D scene",
+                scene_.last_frame_eye_draws());
+  }
+  present_.SetDisplayAspect(0.0);
+  present_.SetFrameAspect(double(width) / double(height));
+  present_.Prepare(list, slot, width, height);
+  // A head-tracked frame whose UI was kept apart (frame_layers.h): the eyes get the scene alone, and the UI goes to the
+  // headset as a layer of its own.
+  plume::RenderTexture* hud = nullptr;
+  uint32_t hud_gap = 0;
+  if (stereo && scene_picture && mcla::vr::FrameHasPose(vr_pose_)) {
+    const FrameLayers::Frame frame = layers_.presentable();
+    TextureKey front;
+    if (present_.front_key(&front) && frame.IsPictureOf(front) && frame.width == width && frame.height == height) {
+      present_.PrepareImage(list, width, height, *frame.hudless, false, frame.gap);
+      if (layers_.UiAlphaFor(frame) > 0.0f) {
+        hud = frame.ui->texture.get();
+        hud_gap = frame.gap;
+      }
+    }
+  }
+  capture_readback_.Record(list, present_, gbuffer_, layers_, vr_picture_.texture.get(), nullptr,
+                           plume::RenderFormat::R8G8B8A8_UNORM, width, height, false);
+  ReleaseGuest();
+  timing_.Mark(list, slot, GpuTiming::kOverlayBegin);
+  plume::RenderTexture* target = vr_picture_.texture.get();
+  list->barriers(plume::RenderBarrierStage::GRAPHICS,
+                 plume::RenderTextureBarrier(target, plume::RenderTextureLayout::COLOR_WRITE));
+  list->setFramebuffer(vr_picture_.framebuffer.get());
+  list->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+  if (stereo) {
+    present_.DrawStereo(list, width, height);
+    // The overlay's pipelines draw one view: once into each eye, when there is one (menus of the launcher).
+    if (overlay_.has_picture()) {
+      for (uint32_t eye = 0; eye < 2; ++eye) {
+        if (!vr_eyes_[eye]) {
+          const plume::RenderTexture* textures[1] = {target};
+          const plume::RenderTextureView* views[1] = {eye ? vr_picture_.right_view.get() : vr_picture_.view.get()};
+          plume::RenderFramebufferDesc desc(textures, 1);
+          desc.colorAttachmentViews = views;
+          vr_eyes_[eye] = device_.CreateFramebuffer(desc, "VR picture, one eye");
+        }
+        if (!vr_eyes_[eye]) break;
+        list->setFramebuffer(vr_eyes_[eye].get());
+        overlay_draws_ += overlay_.Draw(list, slot, width, height);
+      }
+    }
+  } else {
+    present_.Draw(list, width, height);
+    overlay_draws_ += overlay_.Draw(list, slot, width, height);
+  }
+  list->setFramebuffer(nullptr);
+  list->barriers(plume::RenderBarrierStage::COPY,
+                 plume::RenderTextureBarrier(target, plume::RenderTextureLayout::COPY_SOURCE));
+  vr_picture_.layout = plume::RenderTextureLayout::COPY_SOURCE;
+  timing_.Mark(list, slot, GpuTiming::kOverlayEnd);
+  markers_.PopAll(list);  // Frame
+  timing_.CompleteFrame(list, slot);
+  pass_timing_.CompleteFrame(list, slot);
+  if (!frames_.Submit(nullptr, 0, nullptr, 0)) {
+    AdvanceFrame();
+    ++skipped_;
+    return;
+  }
+  timing_.OnSubmitted(slot);
+  pass_timing_.OnSubmitted(slot);
+  occlusion_.OnSubmitted(slot);
+  latency::OnRenderSubmitted();
+  latency::DetachRenderFrame();
+  // An idle present repeats the last frame: at its own pose, so it stays where it was in the world.
+  mcla::vr::SubmitPicture(device_.device(), device_.queue(), target, width, height, stereo ? 2 : 1, vr_pose_,
+                          scene_picture,
+                          scene_picture ? float(1.0 / mc::ultrawide::DisplayAspect()) : float(height) / float(width), hud,
+                          hud_gap);
+  capture_.OnPresented();
+  AdvanceFrame();
+  upload_.ResetSlot(frames_.slot());
+  occlusion_.OnSlotReady(frames_.slot());
+  capture_readback_.AfterAdvance();
+  ++presented_;
+  if (source == PresentSource::kGuest) {
+    ++guest_presents_;
+  } else {
+    ++idle_presents_;
+  }
+  ReportFrameStats();
+  overlay_host_->RequestPass();
+  if (tail_open_ && source == PresentSource::kGuest) {
+    tail_short_ = std::chrono::steady_clock::now() - tail_start_ <= kEarlyReleaseMaxTail;
+  }
+  tail_open_ = false;
+}
+
 void Renderer::ReleaseGuest() {
   // From here the present reads no guest memory: the scene's end-of-frame work, the
   // front buffer's texture (present_.Prepare) and the gamma table are done; what follows
@@ -3302,6 +3463,10 @@ bool g_graphics_backend_auto = false;
 // The SDK's graphics_backend -- the cvar that also picks the
 // emulated GPU's backend -- as a backend this build has.
 Backend RequestedBackend() {
+  if (mcla::vr::Requested()) {
+    REXLOG_INFO("[gpu] VR: the renderer runs on Vulkan, whatever graphics_backend says");
+    return Backend::kVulkan;
+  }
   if (!larecomp::cvar::GetFlagInfo("graphics_backend")) {
     g_graphics_backend_auto = true;  // no API asked for: the default runs, as "auto" would
     REXLOG_INFO("[gpu] this SDK has no graphics_backend cvar; {} runs",
@@ -3429,7 +3594,7 @@ bool ShowRefusalBox(rex::ui::IUISystem& ui, const std::string& refusals) {
     // sizes each button from its label and puts the action first; the SDK's box cut the long label and put it last.
     fb::TwoButtonBox own;
     own.icon = fb::BoxIcon::kError;
-    own.title = "LARecomp";
+    own.title = "Midnight Club LA VR";
     own.body = fb::RefusalText(refusals, way, kFallbackWindows);
     own.action = std::string(fb::kButtonText);
     own.way_out = "Close";
@@ -3853,6 +4018,9 @@ void RequestTextureReload() {
 // change of the window does). The window itself while the setting follows it; 0 before a size is published.
 static mc::frame::Rect FrameOfPublishedWindow() {
   const uint64_t size = g_window_size.load(std::memory_order_relaxed);
+  if (mcla::vr::Running()) {
+    return VrFrame();
+  }
   return mc::ultrawide::FrameFor(uint32_t(size >> 32), uint32_t(size));
 }
 
@@ -3880,15 +4048,17 @@ void SetShaderPackGate(std::function<bool()> gate) {
 }
 
 std::filesystem::path ShaderPackFolder() {
-  return ShaderStore::BuildFolder(g_shader_pack_folder);
+  return ShaderStore::StereoFolder(ShaderStore::BuildFolder(g_shader_pack_folder));
 }
+
+bool ShaderPacksAreStereo() { return ShaderStore::StereoPacks(); }
 
 void SetCityPackHooks(CityPackHooks hooks) {
   g_city_pack_hooks = std::move(hooks);
 }
 
 std::filesystem::path CityPackFolder() {
-  return ShaderPackFolder() /
+  return ShaderStore::BuildFolder(g_shader_pack_folder) /
       (larecomp::mods::Enabled(larecomp::mods::Route::kCityCache, larecomp::mods::WithoutMods())
            ? "city" : "city-unmodified");
 }

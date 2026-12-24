@@ -216,7 +216,7 @@ constexpr unsigned kExitCode = 0x4C43;  // "LC"
 [[noreturn]] void Refuse(const char* missing) {
     char text[8704];
     std::snprintf(text, sizeof(text),
-                  "This copy of LARecomp needs processor features that are unavailable. "
+                  "This copy of the game needs processor features that are unavailable. "
                   "Open the launcher and use Repair to build "
                   "it for this PC.\n\nThis processor lacks: %s.",
                   missing);
@@ -225,7 +225,7 @@ constexpr unsigned kExitCode = 0x4C43;  // "LC"
     OutputDebugStringA("[cpu] ");
     OutputDebugStringA(text);
     OutputDebugStringA("\n");
-    MessageBoxA(nullptr, text, "LARecomp", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    MessageBoxA(nullptr, text, "Midnight Club LA VR", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     // Not ExitProcess: the process is still starting, and the DLLs that are loaded have
     // nothing to clean up.
     TerminateProcess(GetCurrentProcess(), kExitCode);

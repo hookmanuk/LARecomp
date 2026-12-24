@@ -92,7 +92,8 @@ ByteAddressBuffer g_memory_table : register(t1, space4);
 #include "resolve_scale.hlsli"
 #endif
 
-float4 main(float4 position : SV_Position) : SV_Target {
+float4 main(float4 position : SV_Position HOST_PASS_VIEW) : SV_Target {
+  HOST_PASS_BEGIN
   // The first `fill` columns and rows of a scaled source no full-screen draw
   // covers (the half pixel at a scale) are read from the first
   // one covered, as Xenia's resolve does. 0 leaves every pixel as it is (the

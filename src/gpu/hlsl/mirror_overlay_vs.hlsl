@@ -16,6 +16,9 @@ ConstantBuffer<MirrorOverlayDraw> g_draw : register(b0, space4);
 
 struct VsInput {
   [[vk::location(0)]] float3 position : POSITION;
+#ifdef MCLA_STEREO
+  uint view : SV_ViewID;
+#endif
 };
 
 MirrorOverlayVaryings main(VsInput input) {
@@ -25,7 +28,11 @@ MirrorOverlayVaryings main(VsInput input) {
   const float4 model = float4(input.position, 1.0);
   o.mask_uv = float2(dot(model, draw.mask_u), dot(model, draw.mask_v));
   const float3 pv = MirrorOverlayViewPos(p, input.position);
+#ifdef MCLA_STEREO
+  o.position = MirrorOverlayClip(p, pv + float3(input.view != 0 ? draw.eye.x : -draw.eye.x, 0.0, 0.0));
+#else
   o.position = MirrorOverlayClip(p, pv);
+#endif
   o.view_pos = pv;
   return o;
 }

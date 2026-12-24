@@ -40,6 +40,15 @@ id = "world_detail"
 [sections.RxGpuHdrMenu]
 id = "hdr"
 
+[rows.PM_RxVrRecenter]
+help = "Makes where you look now the front."
+
+[rows.PM_RxVrResolution]
+help = "The size of the picture for each eye, of what the headset asks for. Lower is faster."
+
+[rows.PM_RxVrCap]
+help = "Holds the game at a half or a third of the headset's rate."
+
 [rows.PM_RxDisplayMode]
 native = "kDisplayModeDynamics"
 help = "Windowed is a normal window. Borderless fills the screen with a window that has no frame and leaves the display as it is. Fullscreen can also switch the display to the size chosen in Resolution."

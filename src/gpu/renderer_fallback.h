@@ -79,7 +79,7 @@ inline constexpr std::string_view kButtonText = "Use the compatibility renderer"
 // The box shown when the native renderer cannot start. `refusals` is what each graphics API said when it was refused (empty: the log has it).
 inline std::string RefusalText(const std::string& refusals, Way way, bool windows) {
   std::string text =
-      "LARecomp could not start on this PC's graphics card.\n\n" +
+      "The game could not start on this PC's graphics card.\n\n" +
       (refusals.empty() ? std::string("The reason is in the log.\n\n") : refusals + "\n\n") +
       "The game needs a graphics card and driver with Direct3D 12 (shader model 6.0 and resource binding tier 2) or Vulkan "
       "(descriptor indexing and buffer device address). Updating the graphics driver may help. The details are in the log.";
@@ -101,7 +101,7 @@ inline std::string RefusalText(const std::string& refusals, Way way, bool window
 
 // The box after starts that never got going (StartWatch): always the button.
 inline std::string UnfinishedStartsText(int starts) {
-  return "LARecomp did not finish starting the last " + std::to_string(starts) +
+  return "The game did not finish starting the last " + std::to_string(starts) +
          " times.\n\nThe graphics card or its driver may not agree with the game's renderer. The compatibility renderer runs on more "
          "graphics cards, with fewer graphics options.\n\nStart the game with it now?";
 }

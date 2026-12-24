@@ -48,7 +48,7 @@ void ApplyHeadlessDefaults() {
         {"gpu.driver", "larecomp"},
         {"gpu.vsync", "false"},
         {"ui.video_mode_refresh_rate", "60"},
-        {"ui.title", "LARecomp"},
+        {"ui.title", "Midnight Club LA VR"},
         {"gpu.anisotropic_override", "5"},
         {"gpu.xenos.texture_cache_memory_limit_soft", "1536"},
         {"gpu.xenos.texture_cache_memory_limit_hard", "2048"},

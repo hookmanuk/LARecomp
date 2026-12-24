@@ -63,6 +63,8 @@ struct HostImage {
   std::unique_ptr<plume::RenderTexture> texture;
   std::unique_ptr<plume::RenderTextureView> view;
   std::unique_ptr<plume::RenderFramebuffer> framebuffer;
+  std::unique_ptr<plume::RenderTextureView> right_view;  // VR fork (stereo.h): the right eye's, of two layers
+  uint32_t layers = 1;
   uint32_t slot = 0xFFFFFFFFu;
   uint32_t width = 0;
   uint32_t height = 0;
@@ -124,6 +126,16 @@ class HostPasses {
   std::unique_ptr<plume::RenderPipeline> CreatePipeline(const plume::RenderShader& pixel_shader,
                                                         plume::RenderFormat format,
                                                         const char* name);
+  // VR fork (stereo.h): the same for a target with a layer for each eye, drawn at once.
+  std::unique_ptr<plume::RenderPipeline> CreateStereoPipeline(const plume::RenderShader& pixel_shader,
+                                                              plume::RenderFormat format, const char* name);
+  std::unique_ptr<plume::RenderPipeline> CreateStereoPipeline(const plume::RenderShader& pixel_shader,
+                                                              plume::RenderFormat format,
+                                                              const plume::RenderBlendDesc& blend,
+                                                              uint32_t sample_count, const char* name);
+  // As EnsureImage, with a layer for each eye: its slot is a pair, its framebuffer draws both.
+  bool EnsureStereoImage(HostImage& image, uint32_t width, uint32_t height, plume::RenderFormat format,
+                         const char* name);
   // The same writing only the channels of `write_mask`
   // (plume::RenderColorWriteEnable bits): the scene's anti-aliasing keeps the
   // guest's alpha.

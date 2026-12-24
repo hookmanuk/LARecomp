@@ -265,7 +265,7 @@
  },
  "larecomp_discord_rpc": {
   "type": "bool",
-  "default": "true",
+  "default": "false",
   "category": "Discord",
   "help": "\"Enable Discord Rich Presence. Live: off clears the presence at once, on shows the game's current state at once.\"",
   "traits": [],
@@ -2854,7 +2854,7 @@
  },
  "mcla_gpu_msaa": {
   "type": "std::string",
-  "default": "\"2\"",
+  "default": "\"off\"",
   "category": "MCLA/GPU",
   "help": "\"MSAA of the images of the screen the game multisamples: off (1 sample), 2 (the \"\n    \"console's), 4 or 8 samples on the host. The game itself always draws its own 2 sample layout; the host gives \"\n    \"its images of the screen the samples chosen here, so its pause menu and map world view, which the game draws \"\n    \"with 4 samples, get the same as the game view. Targets the game does not multisample, or that are not images \"\n    \"of the screen, keep the game's samples. Live: a change is made between two frames, after the pipelines for \"\n    \"the new sample count are made. While an upscaler (mcla_gpu_upscaler) runs, MSAA is 1 sample whatever this \"\n    \"says (the upscaler smooths the picture, and MSAA under it only costs time); the choice is kept and comes back \"\n    \"when the upscaler is off.\"",
   "traits": [],
