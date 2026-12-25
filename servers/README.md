@@ -89,19 +89,11 @@ budget by default (`--http-body-budget <bytes>`). Route body limits are applied
 before a body is read: 4 KiB for the master's identity requests, 256 bytes for
 `/servers`, 4 KiB for leaderboard requests, and 418,814 bytes for Rate My Ride
 requests; a larger request is refused with HTTP 413.
-The master allows up to 50 new nicks per caller address per day
-(`--registrations-per-ip-per-day <n>`) and has no global daily cap by default
-(`--registrations-per-day <n>` sets one, 0 disables it). An owner claiming a
-nick it already holds does not write to the nick database while the stored
+The master allows up to 50 new nicks per caller address and 20,000 per day
+globally by default (`--registrations-per-ip-per-day <n>`,
+`--registrations-per-day <n>`, 0 disables the global cap). An owner claiming a
+nick it already holds does not rewrite the nick database while the stored
 last-seen time is under six hours old.
-The nicks are in `identity.sqlite3` in the master's data directory. A master from
-before it kept them in `identity_db.txt`: the first start imports that file and
-leaves it unchanged. If the text file later differs from what was imported, the
-master refuses to start, because an older master ran on it and may have
-registered nicks the database does not have. Move `identity.sqlite3` (with its
-`-wal` and `-shm` files) aside to import the text file again, which drops the
-nicks registered since the first import, or move `identity_db.txt` aside to keep
-the database.
 Rate My Ride stores at most 10,000 rides or 2 GiB of current ride files by
 default (`--max-rides`, `--max-ride-bytes`). A new ride or write is refused over
 a per-address and a per-owner limit per UTC day. A carrier-grade NAT puts many
@@ -175,40 +167,6 @@ write class); `--rate-<class>-per-sec 0` disables that class's limiter.
 The master and Rate My Ride answer `GET /status` only to loopback clients, handle `SIGTERM` by
 finishing in-flight work, saving and exiting 0, and use systemd socket
 activation when `LISTEN_PID` names the process and `LISTEN_FDS` is at least 1.
-On a clean stop they fold SQLite's write-ahead log into the databases. Copy a
-database only with the server stopped, or through SQLite's online backup.
+On a clean stop they rewrite their data files from memory and rotate the
+`.bak` copy, so stop the server before editing its files by hand.
 See each program's header comment for its full option list.
-
-## Hosting large rooms
-
-The relay defaults to `online_version_min = 2` in `server.toml`. Rooms can hold up to 31 players, with up to 16 racers. A game that sends no version counts as version 1.
-
-To allow older games, set `online_version_min = 1`. This limits every room to 16 players. After raising the minimum back to 2, the limit stays until the last version 1 player disconnects. If an older file sets only `online_version_max = 1`, it accepts version 1 alone.
-
-| Relay setting | Default | What it limits |
-|---|---|---|
-| `limit_peer_pps` | 5000 | Packets per second per player |
-| `limit_discovery_pps` | 50 | Discovery packets per second per player |
-| `limit_unanswered_pps` | 1000 | Packets per second to players who have yet to reply |
-| `limit_ip_pps` | 80000 | Packets per second from everyone at one address |
-| `limit_fanout_pps` | 100000 | Broadcast copies per second across the relay |
-| `max_peers_per_ip` | 128 | Simultaneous players per address, configurable from 1 to 4096 |
-
-Zero disables the corresponding packet limit. Stateless queries have a separate budget of 120 per second per address and 20,000 per second overall.
-
-## Accessing the two panels
-
-Keep the keys and complete URLs private. Read the key from the indicated file in each server's data directory. Replace `KEY` in the URL. Use a local browser or forward the port over SSH. Keep the panels off public proxies.
-
-| Service | Local address | Key | Actions |
-|---|---|---|---|
-| Relay on UDP 31000 | `http://127.0.0.1:31001/?key=KEY` | `relay_admin.key` | Inspect sessions and players, kick a player, ban or unban an address. Bans persist in `relay_bans.txt`. |
-| Master with `--admin-port 31005` | `http://127.0.0.1:31005/?key=KEY` | `master_admin.key` | Under **Relays**, hide or restore a listing. Hidden relays stay hidden even if you restart without the panel. **Nicks** is read-only. |
-
-For a remote host, run the following on your computer with your SSH login and host. For the relay, the local port must match the relay’s panel port. Make relay changes from the dashboard itself. The relay rejects changes sent from other pages. Leave the connection open while using the panels, then close it.
-
-```sh
-ssh -N -L 127.0.0.1:31001:127.0.0.1:31001 -L 127.0.0.1:31005:127.0.0.1:31005 user@server
-```
-
-The relay serves public mod downloads on the same TCP port as the dashboard. Only local connections can use the dashboard and its API. The master's panel listens only on loopback and is off unless you set its port.

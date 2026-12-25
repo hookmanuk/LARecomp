@@ -1,17 +1,18 @@
+# The version is that of the LARecomp release the code is based on, with -vr.
 # Builds the Windows release: a folder and a zip with no game files in them. On first run the launcher asks for the
 # player's own disc image; setup\setup.ps1 extracts it and builds the game there.
 #
-#   .\packaging\windows\package.ps1 -Version 1.0.0 -Sdk C:\LAR-RXSDK\out\install\win-amd64 -Llvm C:\clang+llvm-23.1.7-x86_64-pc-windows-msvc
+#   .\packaging\windows\package.ps1 -Version 1.0.2-vr -Sdk C:\LAR-RXSDK\out\install\win-amd64 -Llvm C:\clang+llvm-23.1.7-x86_64-pc-windows-msvc
 #
 # Needs this repository built once (the OpenXR loader beside out\build\win-amd64-release\larecomp.exe, the pinned DirectX
 # shader compiler in its _deps) and the Visual Studio Build Tools for the launcher. The source in the release is what is in
 # the working tree: commit first, so that what is released can be found again.
-param([Parameter(Mandatory = $true)][ValidatePattern('^\d+(\.\d+){1,3}$')][string]$Version,
+param([Parameter(Mandatory = $true)][ValidatePattern('^\d+\.\d+\.\d+(-[a-z0-9]+)?$')][string]$Version,
       [Parameter(Mandatory = $true)][string]$Sdk, [Parameter(Mandatory = $true)][string]$Llvm, [switch]$NoZip)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$name = "mcla-vr-$Version-win64"
+$name = "mcla-$Version-win64"
 $dist = "$root\out\release\$name"
 $downloads = "$root\out\packaging_dl"
 $built = "$root\out\build\win-amd64-release"

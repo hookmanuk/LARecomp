@@ -2,13 +2,13 @@
 
 **Play Midnight Club: Los Angeles in a PC VR headset**, from the driver's seat, in full stereo 3D with head tracking.
 
-This is a modified version of [LARecomp](https://github.com/mzzvxm/LARecomp). It is not made or supported by the LARecomp team, so please don't report its problems to them.
+This is a modified version of [LARecomp](https://github.com/mzzvxm/LARecomp). Each release has the number of the LARecomp release it is based on: 1.0.2-vr is LARecomp 1.0.2 with VR. It is not made or supported by the LARecomp team, so please don't report its problems to them.
 
 ### What you need
 
 - Windows 10 or 11 (64-bit) and a graphics card with Vulkan
 - A PC VR headset that works with OpenXR, for example through SteamVR
-- A controller
+- A controller or a steering wheel
 - Your own Xbox 360 disc image (`.iso`) of the **Complete Edition**, USA/Europe
 - About 20 GB of free disk space
 
@@ -24,6 +24,7 @@ The release contains no game files. The program is not signed, so Windows may wa
 ### In the headset
 
 - **Start** opens the pause menu and recentres the view.
+- **With a steering wheel**, a window on your monitor offers to set it up the first time. Do that before you put the headset on. Wheels haven't been tested with a real one in VR yet.
 - **The view button** changes the camera. The dashboard view is the default, and the camera stays fixed to the car.
 - **Back** opens the full map, once you are a little way into the career.
 - **Settings > VR** has recentre, resolution and a frame rate cap. If the game stutters, lower the resolution first.

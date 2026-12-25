@@ -1557,11 +1557,11 @@ void TestNetwork(const fs::path& tmp) {
         TestProfile fail_check = MakeProfile(root / "pcSaveCheck", "SaveCheck", 170);
         TestProfile fail_rename = MakeProfile(root / "pcSaveRename", "SaveOld", 171);
         master.SetPeer("10.0.9.9");
-        master.FailNextSave();
+        const fs::path blocked = root / "master" / "identity_db.txt.tmp";
+        Check(fs::create_directory(blocked), "block the nick registry save for the storage_error checks");
         Run check_fail = Id(check_args(fail_check, {"--claim"}));
-        master.FailNextSave();
         Run rename_fail = Id(rename_args(fail_rename, "SaveNew"));
-        master.AllowSaves();
+        fs::remove(blocked);
         CheckEq(check_fail.doc.Str("status.state"), "failed", "a failed save fails the nick check");
         CheckEq(check_fail.doc.Str("status.detail"), "The nick server could not save right now. Try again later.",
                 "...with the plain sentence for the game");

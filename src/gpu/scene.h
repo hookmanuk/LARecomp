@@ -110,7 +110,6 @@ class GuestLayout;
 class GuestOcclusion;
 class PassTiming;
 class SunShafts;
-class VolumetricClouds;
 class GiApply;
 class GiIntegration;
 class RtWorldFrame;
@@ -177,7 +176,6 @@ class Scene {
   // The volumetric light (volumetrics.h): told of the shadow collector's and the main view's draws, the camera and the resolves, run at the game's
   // mid-scene depth copy (the volume) and at its end-of-scene copy (the composite), and it has the game's lamp cones left out of a frame it made.
   void SetVolumetrics(Volumetrics* volumetrics) { vol_ = volumetrics; }
-  void SetClouds(VolumetricClouds* clouds) { clouds_ = clouds; }
   // The car self-reflection prototype (car_selfrefl.h): told of the main view's draws, the camera and the mid-scene depth
   // copy, and asked for the constants of the car paint variant's draws. Null: none (the variant then draws as the game's).
   void SetCarSelfRefl(CarSelfRefl* car_refl) { car_refl_ = car_refl; }
@@ -454,6 +452,7 @@ class Scene {
                        int32_t color_exp_bias, const EdramKey& depth_key);
   // The first copy of the main colour after the end marker: the stamp of the view's picture into the HUD's rectangle, before the copy reads the colour. True when it recorded.
   bool RecordMirrorStamp(const ResolveRecord& record, plume::RenderCommandList* list);
+  void KeepMirrorSharp(const PreparedDraw& d, plume::RenderCommandList* list);
   // The main colour target a copy of the game view's colour reads (the stamp's and the glass overlay's target): null with *other_copy true when the copy is not the game view's (the reader waits for the one that
   // is), null with it false when the target is not there; `key` is the colour's identity (the depth's samples). Creates nothing but a grown copy of the target (EdramTargets::Get).
   EdramTargets::Target* MirrorCopyColour(const ResolveRecord& record, plume::RenderCommandList* list, bool* other_copy, EdramKey* key, bool allow_pause_view = false);
@@ -515,7 +514,7 @@ class Scene {
     return sync_build_log::Background::kAllowed;
   }
   void ResetListState();
-  bool UploadConstants(uint32_t device, uint64_t ps_identity, const ConstantBanks::Banks& banks,
+  bool UploadConstants(uint32_t device, const ConstantBanks::Banks& banks,
                        const SharedConstants& shared, PreparedDraw& d);
   // A draw whose key has variant pack features that read constants after the shared block (shaderpack/variant_chain.h kFeatures:
   // the shadow filter 16 bytes (shadow_filter.h), the car paint and chrome 112 (car_selfrefl.h), the UI sharpening 16 (ui_sharp.h) ...)
@@ -572,8 +571,8 @@ class Scene {
                     const InputLayout* layout, PrimitiveConversion conversion, float* clip);
   // The share of the screen's width a squeezed UI draw is moved sideways by afterwards (to the right
   // when positive): 0 unless the draw belongs to a piece of the HUD the guest has bracketed
-  // (OnUiMessage) and hud_width is above 0. A left piece moves by -t * (1 - k) / 2, a right piece by
-  // t * (1 - k) / 2, for the squeeze k and t = hud_width / 100: the shift that puts the piece's edge
+  // (OnUiMessage) and hud_width comes to more than 0. A left piece moves by -t * (1 - k) / 2, a right piece by
+  // t * (1 - k) / 2, for the squeeze k and t = HudWidthFraction(): the shift that puts the piece's edge
   // as far from the screen's edge as on a 16:9 screen when t is 1 (the squeeze took 1 - k of the
   // screen's width, half of it on each side).
   // In a TALL picture the squeeze and the shift are along the screen's height: a top piece moves by
@@ -610,7 +609,6 @@ class Scene {
   TemporalSystem* temporal_ = nullptr;
   AmbientOcclusion* ao_ = nullptr;
   SunShafts* shafts_ = nullptr;
-  VolumetricClouds* clouds_ = nullptr;
   Volumetrics* vol_ = nullptr;
   menu_world::Announcer menu_world_;  // the one line per change of world
   CarSelfRefl* car_refl_ = nullptr;

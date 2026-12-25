@@ -3,7 +3,6 @@
 #include "identity_display.h"
 #include "identity_key_file.h"
 #include "identity_registry.h"
-#include "../sqlite_store.h"
 #include "../test_log_capture.h"
 
 #include <chrono>
@@ -11,7 +10,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <memory>
 #include <thread>
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -30,19 +28,6 @@ struct RegistryLimitsProbe {
     }
 };
 }  // namespace larecomp::identity
-
-// "norm=display;" of every nick in a folder's database.
-static std::string Nicks(const fs::path& dir) {
-    larecomp::online::SqliteDb db;
-    larecomp::online::SqliteStatement s;
-    std::string all;
-    bool row = false;
-    if (!db.Open(dir / "identity.sqlite3", true) ||
-        !db.Prepare(s, "SELECT norm, display, last_seen FROM nicks ORDER BY norm;"))
-        return "cannot read";
-    while (s.Step(&row) && row) all += s.ColumnText(0) + "=" + s.ColumnText(1) + "@" + s.ColumnText(2) + ";";
-    return all;
-}
 
 static std::string Claim(id::Registry& registry, const id::KeyPair& key, const std::string& nick,
                          const std::string& salt, const std::string& peer = "127.0.0.1") {
@@ -65,8 +50,8 @@ int main() {
         const id::RegistryConfig defaults;
         check(defaults.registrations_per_ip_per_day == 50 &&
                   defaults.requests_per_ip_per_minute > 30 &&
-                  defaults.registrations_per_day == 0,
-              "by default an address registers 50 new nicks a day and the whole server has no cap");
+                  defaults.registrations_per_day == 20000,
+              "default registration limits allow a carrier address and cap new nicks at 20000/day");
     }
     id::TicketBody body{};
     std::puts("checking ticket and display");
@@ -91,8 +76,7 @@ int main() {
            << "\t1\t" << id::NowUnix() << "\t" << id::RecoveryHash("player", "CODE")
            << "\t\t0\n";
     }
-    auto open_one = std::make_unique<id::Registry>();
-    id::Registry& registry = *open_one;
+    id::Registry registry;
     std::puts("opening registry");
     id::RegistryConfig config;
     config.dir = dir.string() + "/";
@@ -103,15 +87,17 @@ int main() {
               std::string::npos, "loaded display with an embedded tab is cleaned and capped");
     check(Claim(registry, visitor, "another", "0123456789ABCDE0").find("status=ok\n") != std::string::npos,
           "registration saves the loaded registry");
-    const std::string contents = Nicks(dir);
-    check(contents.find("player=ABCDEFGHIJKLMNO@") != std::string::npos &&
-              contents.find('\x01') == std::string::npos, "the database holds the cleaned display");
+    std::ifstream saved(dir / "identity_db.txt", std::ios::binary);
+    const std::string contents{std::istreambuf_iterator<char>(saved), {}};
+    saved.close();
+    check(contents.find("player\tABCDEFGHIJKLMNO\t") != std::string::npos &&
+              contents.find('\x01') == std::string::npos, "save preserves the cleaned display");
     const size_t before = registry.size();
-    larecomp::online::SqliteTestFailNextWrite();
+    fs::create_directory(dir / "identity_db.txt.tmp");
     check(Claim(registry, visitor, "storagefail", "0123456789ABCDE1").find("status=ok\n") ==
               std::string::npos && registry.size() == before,
           "failed registry save does not issue a successful claim");
-    check(Nicks(dir) == contents, "failed registry save leaves the database as it was");
+    fs::remove(dir / "identity_db.txt.tmp");
     check(fs::exists(dir / "identity_master.key.bak"), "signing key has a backup");
     {
         // An owner claiming its own nick again does not rewrite the database while the stored
@@ -125,7 +111,10 @@ int main() {
         id::Registry reg;
         uint8_t seed[32] = {3};
         const auto key = id::KeyPairFromSeed(seed);
-        auto read_db = [&] { return Nicks(rdir); };
+        auto read_db = [&] {
+            std::ifstream f(rdir / "identity_db.txt", std::ios::binary);
+            return std::string{std::istreambuf_iterator<char>(f), {}};
+        };
         check(reg.Open(rconfig, &rerror), "open registry for the re-claim check");
         check(Claim(reg, key, "fresh", "1000000000000001").find("status=ok\n") != std::string::npos,
               "first claim of a nick");
@@ -148,7 +137,7 @@ int main() {
         const auto other = id::KeyPairFromSeed(seed2);
         check(Claim(reg, other, "newcomer", "1000000000000004").find("status=ok\n") != std::string::npos,
               "a new nick registers");
-        check(read_db().find("newcomer=") != std::string::npos, "a new nick is on disk at once");
+        check(read_db().find("newcomer\t") != std::string::npos, "a new nick is on disk at once");
         id::Registry reopened;
         check(reopened.Open(rconfig, &rerror) && reopened.size() == 2,
               "a registry opened from the files holds both claims");
@@ -330,10 +319,11 @@ int main() {
         limited.requests_per_ip_per_minute = 100;
         id::Registry retry_registry;
         check(retry_registry.Open(limited, &error), "open registry for the rejected-claim allowance check");
-        larecomp::online::SqliteTestFailNextWrite();
+        fs::create_directory(retry_dir / "identity_db.txt.tmp");
         check(Claim(retry_registry, owner, "RetryOne", "0123456789ABCDEF", "10.1.0.1")
                       .find("status=storage_error\n") != std::string::npos,
               "a claim whose save fails is rejected");
+        fs::remove(retry_dir / "identity_db.txt.tmp");
         check(Claim(retry_registry, owner, "RetryTwo", "0123456789ABCDE0", "10.1.0.1")
                       .find("status=ok\n") != std::string::npos,
               "a rejected claim does not spend the address daily allowance");
@@ -371,7 +361,6 @@ int main() {
                   id::RegistryLimitsProbe::AddressCount(global_registry, "10.2.0.1", id::NowUnix()) == 1,
               "a global-cap refusal does not spend the address daily allowance");
     }
-    open_one.reset();  // Windows does not delete an open database
     fs::remove_all(dir);
     std::printf("identity registry limits: %d failure(s)\n", failures);
     return failures ? 1 : 0;

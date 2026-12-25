@@ -75,7 +75,6 @@
 #include "cascade_schedule.h"
 #include "post.h"
 #include "resolve.h"
-#include "clouds.h"
 #include "resolve_memory.h"
 #include "samplers.h"
 #include "scene_noise.h"
@@ -945,7 +944,6 @@ void Scene::BeginFrame(plume::RenderCommandList* list, uint32_t slot) {
     if (local_lights_) local_lights_->ResetPresetHistory();
     if (shafts_) shafts_->ResetPresetHistory();
     if (vol_) vol_->ResetPresetHistory();
-    if (clouds_) clouds_->ResetHistory();
     if (gi_integration_) gi_integration_->NoteRequestedCut();
   }
   if (frame_serial_ == 0) rendered_preset_ = gfx_preset::Current();
@@ -1034,9 +1032,6 @@ void Scene::BeginFrame(plume::RenderCommandList* list, uint32_t slot) {
   const auto atmosphere_view = gbuffer::PauseFxViewOf(menu_atmosphere, menu, garage_lighting, menu_atmosphere);
   if (shafts_) {
     shafts_->BeginFrame(atmosphere_view, (visual_mask_ & vis::Bit(vis::kShafts)) != 0);
-  }
-  if (clouds_) {
-    clouds_->BeginFrame();
   }
   if (vol_) {
     vol_->BeginFrame(atmosphere_view, (visual_mask_ & vis::Bit(vis::kVol)) != 0);
@@ -1708,9 +1703,6 @@ void Scene::OnDraw(const uint8_t* payload, plume::RenderCommandList* list, bool 
     if (shafts_ && shafts_->wants_draws()) {
       shafts_->OnAnchor(banks);  // ... and the next frame's sun shafts place the sun by it
     }
-    if (clouds_ && clouds_->wants_draws()) {
-      clouds_->OnAnchor(banks);
-    }
     if (vol_ && vol_->wants_draws()) {
       vol_->OnAnchor(banks);  // ... and the next frame's volumetric light has its lens and its pose by it
     }
@@ -1819,7 +1811,6 @@ void Scene::OnDraw(const uint8_t* payload, plume::RenderCommandList* list, bool 
         ++window_.mirror_class_skips;
       }
       if (consumers && ((ao_ && ao_->wants_draws()) || (shafts_ && shafts_->wants_draws()) || (vol_ && vol_->wants_draws()) ||
-                        (clouds_ && clouds_->wants_draws()) ||
                         (screen_ && screen_->tracking()) || (ssr_ && ssr_->wants_draws()) || (local_lights_ && local_lights_->wants_draws()) ||
                         (car_refl_ && car_refl_->wants_draws()) || (car_dump_ && car_dump_->wants_draws()) ||
                         (car_frame_ && car_frame_->wants_draws()) || (headlights_ && headlights_->wants_draws()))) {
@@ -1851,6 +1842,9 @@ void Scene::OnDraw(const uint8_t* payload, plume::RenderCommandList* list, bool 
         if (d.tone_capture_pipeline && (!d.tone_capture_constants.hdr || hdr_drawn)) RecordToneCapture(d, list);
         if (d.mask_pipeline) {
           RecordUpscalerMask(d, list, r.ps_identity);
+        }
+        if (mirror_view_ && mirror_view_->Stamped() && r.ps_identity == temporal::kAnchorPs && r.vs_identity == temporal::kAnchorVs) {
+          KeepMirrorSharp(d, list);
         }
       }
     }
@@ -2733,7 +2727,7 @@ Scene::Skip Scene::Prepare(const DrawView& view, const ConstantBanks::Banks& ban
   if (temporal_ && temporal_->active()) {
     NoteTemporal(view, banks, d, shared);
   }
-  if (!UploadConstants(r.device, r.ps_identity, banks, shared, d)) {
+  if (!UploadConstants(r.device, banks, shared, d)) {
     return Skip::kUpload;
   }
   if (ui_model) {
@@ -2962,16 +2956,15 @@ void Scene::NoteAmbientOcclusion(const ConstantBanks::Banks& banks, const Prepar
     ao_->OnMainDraw(draw, banks);
   }
   if (local_lights_ && local_lights_->wants_draws()) {
-    local_lights_->OnMainDraw(banks, draw.match.color);  // the units' vote (the night light intensity and the height factor of the lit shaders)
+    // The units' vote (the night light intensity and the height factor of the lit shaders) and, from a shader that reads it, the street lamp grid.
+    const bool reads_grid = d.ps && (d.ps->features & ShaderStore::FeatureBit(larecomp::shaderpack::kFeatureHeadlight)) != 0;
+    local_lights_->OnMainDraw(banks, draw.match.color, d.shared_constants ? reinterpret_cast<const SharedConstants*>(d.shared_constants.cpu) : nullptr, reads_grid);
   }
   if (ssr_ && ssr_->wants_draws()) {
     ssr_->OnMainDraw(draw.match, banks);  // the road's wetness (VS c43.x) before the trigger
   }
   if (shafts_ && shafts_->wants_draws()) {
     shafts_->OnMainDraw(draw.match, banks, vs_identity, ps_identity, draw.stencil_ids);
-  }
-  if (clouds_ && clouds_->wants_draws()) {
-    clouds_->OnMainDraw(draw.match, banks, vs_identity, ps_identity, d.state.color[0].exp_bias);
   }
   if (vol_ && vol_->wants_draws()) {
     vol_->OnMainDraw(draw.match, banks, vs_identity, ps_identity, draw.stencil_ids);
@@ -3341,7 +3334,7 @@ void Scene::FillTextureTables(const DrawView& view, uint32_t fetch_mask, uint32_
   }
 }
 
-bool Scene::UploadConstants(uint32_t device, uint64_t ps_identity, const ConstantBanks::Banks& banks,
+bool Scene::UploadConstants(uint32_t device, const ConstantBanks::Banks& banks,
                             const SharedConstants& shared, PreparedDraw& d) {
   const cpu_timing::Scope cpu_scope(cpu_timing::Section::kConstantsUpload);
   if (!upload_) {
@@ -3397,15 +3390,6 @@ bool Scene::UploadConstants(uint32_t device, uint64_t ps_identity, const Constan
   }
   d.vs_constants = u.vs;
   d.ps_constants = u.ps;
-  if (clouds_ && clouds_->NeedsSkyConstantPatch(ps_identity)) {
-    const UploadSpan patched = upload_->Allocate(slot_, kBankBytes, kConstantAlignment);
-    if (patched) {
-      SwapBankToHost(banks.ps.data(), patched.cpu);
-      clouds_->PatchSkyConstants(ps_identity, patched.cpu);
-      d.ps_constants = patched;
-      window_.upload_bytes += guest::kConstantBankBytes;
-    }
-  }
   d.shared_constants = last_shared_span_;
   return true;
 }
@@ -4764,6 +4748,24 @@ bool Scene::RecordMirrorStamp(const ResolveRecord& record, plume::RenderCommandL
   return mirror_view_->RecordStamp(list, *colour, host);
 }
 
+// The game's motion blur draws a half size layer that the tone map lays over the sharp scene by its alpha: none of it under the HUD mirror's stamp (mirror_view.h).
+void Scene::KeepMirrorSharp(const PreparedDraw& d, plume::RenderCommandList* list) {
+  if (!list || d.key.color_count == 0) {
+    return;
+  }
+  const EdramKey key = ColorEdramKey(d.state, 0);
+  const EdramTargets::Target* found = edram_->Find(key);
+  if (!found || !found->texture) {
+    return;
+  }
+  bool unset = false;
+  EdramTargets::Target* layer = edram_->Get(key, found->height, found->scale, 0, list, &unset);
+  if (layer && mirror_view_->RecordBlurCut(list, *layer, d.viewport.viewport)) {
+    ResetListState();
+    marked_framebuffer_ = nullptr;
+  }
+}
+
 bool Scene::RecordMirrorGlass(const ResolveRecord& record, plume::RenderCommandList* list) {
   const cpu_timing::Scope cpu_scope(cpu_timing::Section::kMirrorOverlay);
   bool other_copy = false;
@@ -5166,15 +5168,13 @@ void Scene::OnResolve(const ResolveRecord& record, plume::RenderCommandList* lis
   }
   const bool vol_at_copy = vol_ && vol_->wants_draws() && vol_->BeforeResolve(record, list);
   const bool shafts_at_copy = shafts_ && shafts_->wants_draws() && shafts_->BeforeResolve(record, list);
-  if (clouds_ && clouds_->wants_draws() && list && clouds_->BeforeResolve(record, list)) {
-    ResetListState();
-    marked_framebuffer_ = nullptr;
-  }
   const bool atmosphere_at_copy = CompositeAtmosphere(list, vol_at_copy, shafts_at_copy);
   order_.Note(frame_order::Step::kAtmosphereComposite, atmosphere_at_copy);
+  bool mirror_copy = false;
   if (mirror_view_ && mirror_view_->StampArmed() && list && RecordMirrorStamp(record, list)) {
     // The rear view mirror's picture (mirror_view.h) is stamped into the HUD's rectangle of the main colour at the first copy of it after the phase's end: after the volumetric light and the sun shafts
     // have composited (the haze does not lie over the stamp) and before the copy reads the colour. Its own layout, pipeline, viewport and framebuffer: the list state is gone.
+    mirror_copy = mirror_view_->Stamped();
     ResetListState();
     marked_framebuffer_ = nullptr;
   }
@@ -5195,7 +5195,10 @@ void Scene::OnResolve(const ResolveRecord& record, plume::RenderCommandList* lis
   const bool sample = list && title_puddle_capture_ && title_puddle_capture_->sampling();
   const ResolveCache::Summary summary = resolve_->Execute(record, list, float_scene,
                                                           visual_mask_ & vis::Bit(vis::kHdr),
-                                                          sample || picture_copy_target_ ? &capture : nullptr);
+                                                          sample || picture_copy_target_ || mirror_copy ? &capture : nullptr);
+  if (mirror_copy && capture.product) {
+    mirror_view_->NoteSceneCopy(capture.product, {capture.gain, capture.swap_rb, capture.ceiling_7e3 ? 31.875f : 65504.0f});
+  }
   if (picture_copy_target_ && capture.product && capture.source == *picture_copy_target_ &&
       capture.level == 0 && capture.x0 == 0 && capture.y0 == 0 &&
       capture.product->key.width == 1280 && capture.product->key.height == 720 &&
@@ -5397,14 +5400,6 @@ void Scene::OnResolve(const ResolveRecord& record, plume::RenderCommandList* lis
   }
   bool shafts_ran = false;
   bool vol_ran = false;
-  if (clouds_ && clouds_->wants_draws() && upload_) {
-    // Volumetric clouds composite onto the main colour target BEFORE SunShafts::RecordSky()
-    // so dense clouds naturally occlude sun shafts and cloud breaks cast crepuscular rays.
-    if (clouds_->OnResolve(record, summary, list, slot_, *upload_)) {
-      ResetListState();
-      marked_framebuffer_ = nullptr;
-    }
-  }
   if (shafts_ && shafts_->wants_draws()) {
     // At the same mid-scene depth copy the sun shafts take the sky's brightness (their own passes and
     // targets: the reset below forgets them too).
@@ -5797,9 +5792,6 @@ void Scene::OnPresent() {
   }
   if (shafts_) {
     shafts_->OnPresent();
-  }
-  if (clouds_) {
-    clouds_->OnPresent();
   }
   if (vol_) {
     vol_->OnPresent();

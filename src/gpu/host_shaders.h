@@ -404,6 +404,10 @@ inline HostShaderBlob TemporalMotionPixelShader() {
   return MCLA_GPU_HOST_SHADER_BLOB(temporal_mv_ps);
 }
 
+inline HostShaderBlob TemporalFrameGenerationDepthPixelShader() {
+  return MCLA_GPU_HOST_SHADER_BLOB(temporal_fg_depth_ps);
+}
+
 inline HostShaderBlob TemporalMotionDepthPixelShader() {
   return MCLA_GPU_HOST_SHADER_BLOB(temporal_mv_depth_ps);
 }
@@ -523,21 +527,6 @@ inline HostShaderBlob VolumetricsApplyShader(bool multisampled, bool shafts) {
     return multisampled ? MCLA_GPU_HOST_SHADER_BLOB(atmosphere_apply_ms_ps) : MCLA_GPU_HOST_SHADER_BLOB(atmosphere_apply_ps);
   }
   return multisampled ? MCLA_GPU_HOST_SHADER_BLOB(volumetrics_apply_ms_ps) : MCLA_GPU_HOST_SHADER_BLOB(volumetrics_apply_ps);
-}
-
-// Volumetric clouds (clouds.h, hlsl/clouds_*).
-inline HostShaderBlob CloudsMarchShader() { return MCLA_GPU_HOST_SHADER_BLOB(clouds_march_cs); }
-inline HostShaderBlob CloudsResolveShader() { return MCLA_GPU_HOST_SHADER_BLOB(clouds_resolve_cs); }
-inline HostShaderBlob CloudsPanoShader() { return MCLA_GPU_HOST_SHADER_BLOB(clouds_pano_cs); }
-inline HostShaderBlob CloudsCompositeShader(bool multisampled) {
-  return multisampled ? MCLA_GPU_HOST_SHADER_BLOB(clouds_composite_ms_ps) : MCLA_GPU_HOST_SHADER_BLOB(clouds_composite_ps);
-}
-inline HostShaderBlob CloudsEnvCompositeShader(bool multisampled) {
-  return multisampled ? MCLA_GPU_HOST_SHADER_BLOB(clouds_env_composite_ms_ps) : MCLA_GPU_HOST_SHADER_BLOB(clouds_env_composite_ps);
-}
-inline HostShaderBlob CloudsPbrSkyComputeShader() { return MCLA_GPU_HOST_SHADER_BLOB(clouds_pbrsky_cs); }
-inline HostShaderBlob CloudsPbrSkyPixelShader(bool multisampled) {
-  return multisampled ? MCLA_GPU_HOST_SHADER_BLOB(clouds_pbrsky_ms_ps) : MCLA_GPU_HOST_SHADER_BLOB(clouds_pbrsky_ps);
 }
 
 // The sun shafts' passes (shafts.h, hlsl/shafts_*_ps.hlsl), numbered as SunShafts::Pass: 0 the sky's

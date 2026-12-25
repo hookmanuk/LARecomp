@@ -27,6 +27,8 @@ In the game
 - Use a controller. Start recentres the view as it opens the pause menu.
 - Pause menu > SETTINGS > VR: recentre, the resolution of the picture in the headset, and a
   frame rate cap. Options that do nothing in VR are greyed out.
+- A steering wheel works too, with force feedback. The first time, a window on the monitor asks
+  to set it up: do that before you put the headset on.
 - The view button changes the camera; the game remembers the one you chose. The seat can be
   moved under SETTINGS > GAMEPLAY > COCKPIT.
 - Back opens the full map (the game ignores it until you are a little way into the career).
@@ -49,7 +51,7 @@ Files
 What you build is for you, not for sharing.
 
 Credits and licences
-This is a modified version of LARecomp (https://github.com/mzzvxm/LARecomp) by mzzvxm,
+This is a modified version of LARecomp 1.0.2 (https://github.com/mzzvxm/LARecomp) by mzzvxm,
 BadassBaboon, RenanQueiroz and contributors, under GPL-3.0-only with additional terms: see
 LICENSE, LICENSE-ADDITIONAL-TERMS.md and NOTICE in setup\project, with the full source. It is not
 made or supported by the LARecomp team: please do not send them problems with it.

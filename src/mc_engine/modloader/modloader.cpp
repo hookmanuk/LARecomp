@@ -1771,68 +1771,6 @@ Mesh ExtractShader(const Mesh& mesh, const std::map<std::string, uint32_t>& shad
     return out;
 }
 
-// The most triangles one submesh is asked to hold.
-//
-// A submesh is drawn by one PM4 draw whose index count is sixteen bits, so 65535
-// indices -- 21,845 triangles -- is all one can state, and a drawable carries
-// as many submeshes of a shader as its donor happened to. A hi-detail shell is
-// 24,000 triangles of paint and the wide-body slot has ONE paint submesh: the
-// rewrite welded it down by a fifth, over and over, until it fitted, and a
-// 33,000-triangle shell came back at 16,891. Everything above this limit is
-// written into the drawable's spare submeshes instead (SpillIntoSpares).
-constexpr size_t kSubmeshTriangles = 20000;
-
-// A pass's mesh cut into pieces of at most `limit` triangles, in order along the
-// car's length so each piece is one compact stretch of it. Vertices are copied
-// per piece, grouped under the primitive they came from, so images and
-// materials follow their triangles.
-std::vector<Mesh> SplitByTriangles(const Mesh& mesh, size_t limit) {
-    const size_t count = mesh.indices.size() / 3;
-    std::vector<uint32_t> order(count);
-    for (size_t i = 0; i < count; ++i) order[i] = static_cast<uint32_t>(i);
-    auto depth = [&](uint32_t t) {
-        float z = 0.0f;
-        for (int c = 0; c < 3; ++c) z += mesh.vertices[mesh.indices[t * 3 + c]].pz;
-        return z;
-    };
-    std::stable_sort(order.begin(), order.end(),
-                     [&](uint32_t a, uint32_t b) { return depth(a) < depth(b); });
-
-    const size_t pieces = (count + limit - 1) / limit;
-    const size_t per = (count + pieces - 1) / pieces;
-    std::vector<Mesh> out;
-    for (size_t first = 0; first < count; first += per) {
-        const size_t last = std::min(count, first + per);
-        std::vector<char> used(mesh.vertices.size(), 0);
-        for (size_t k = first; k < last; ++k) {
-            for (int c = 0; c < 3; ++c) used[mesh.indices[order[k] * 3 + c]] = 1;
-        }
-        std::vector<uint32_t> remap(mesh.vertices.size(), 0xFFFFFFFFu);
-        Mesh piece;
-        piece.images = mesh.images;
-        for (const MeshPart& part : mesh.parts) {
-            MeshPart copy = part;
-            copy.first_vertex = static_cast<uint32_t>(piece.vertices.size());
-            uint32_t taken = 0;
-            for (uint32_t i = 0; i < part.vertex_count; ++i) {
-                const uint32_t source = part.first_vertex + i;
-                if (!used[source]) continue;
-                remap[source] = static_cast<uint32_t>(piece.vertices.size());
-                piece.vertices.push_back(mesh.vertices[source]);
-                ++taken;
-            }
-            if (taken == 0) continue;
-            copy.vertex_count = taken;
-            piece.parts.push_back(std::move(copy));
-        }
-        for (size_t k = first; k < last; ++k) {
-            for (int c = 0; c < 3; ++c) piece.indices.push_back(remap[mesh.indices[order[k] * 3 + c]]);
-        }
-        out.push_back(std::move(piece));
-    }
-    return out;
-}
-
 // Moves the whole mesh into the game's space, once, before any slot sees it.
 //
 // The per-slot placement above centres a part on the box of the part it
@@ -2744,7 +2682,7 @@ size_t BuildDonorCar(const VehicleMod& vehicle, const VehiclePlan& plan, Mesh me
     {
         std::vector<std::string> claimed;
         for (const PartMapping& mapping : plan.slots) {
-            if (mapping.slot == "body") continue;   // widebody0 is an ordinary slot of a donor car
+            if (mapping.slot == "body" || mapping.slot == kVehicleBodySlot) continue;
             claimed.insert(claimed.end(), mapping.groups.begin(), mapping.groups.end());
         }
         if (!claimed.empty()) {
@@ -3259,7 +3197,7 @@ size_t BuildDonorCar(const VehicleMod& vehicle, const VehiclePlan& plan, Mesh me
         } else {
             for (const PartMapping& mapping : plan.slots) {
                 if (mapping.groups.empty() || frames.count(mapping.slot) ||
-                    mapping.slot == "body") {
+                    mapping.slot == "body" || mapping.slot == kVehicleBodySlot) {
                     continue;
                 }
                 Rsc5Resource first;
@@ -3286,6 +3224,7 @@ size_t BuildDonorCar(const VehicleMod& vehicle, const VehiclePlan& plan, Mesh me
 
     for (const PartMapping& mapping : plan.slots) {
         if (plan.verbatim || mapping.slot == "body" || mapping.groups.empty()) continue;
+        if (mapping.slot == kVehicleBodySlot) continue;
         // Written into the body above, not a file of the donor's.
         if (BodyModelSlot(mapping.slot) >= 0) {
             if (plan.extend) {
@@ -3308,7 +3247,7 @@ size_t BuildDonorCar(const VehicleMod& vehicle, const VehiclePlan& plan, Mesh me
             // The body line names the node everything else is cut FROM. Counted
             // here it took the whole model away from interior0 (run 157: "slot
             // interior0 names no geometry").
-            if (other.slot == "body") continue;
+            if (other.slot == "body" || other.slot == kVehicleBodySlot) continue;
             for (const std::string& name : other.groups) {
                 const bool is_node =
                     std::any_of(mesh.parts.begin(), mesh.parts.end(),
@@ -3493,25 +3432,10 @@ size_t BuildDonorCar(const VehicleMod& vehicle, const VehiclePlan& plan, Mesh me
             // on the megabyte page (8 x a 128 KB template): the finer page only
             // stops the part being rounded up to that, it must not cut into
             // what the mesh may take.
-            // The multiple of the shipped size is only a floor on how much a part
-            // may bring: the donor's own hood is 48 KB, and a hood modelled at
-            // 11,000 triangles is 300 KB -- six times that, and the shell of a
-            // car modelled finely enough to want 3 MB is sixty. The ceiling used
-            // to be that product alone (1 MB at the very least), the passes of a
-            // part were handed what was left of it one after another, and the
-            // last of them -- the paint -- came back decimated by half with room
-            // on every other count. A part may now always grow to kPartRoom;
-            // what stays out of reach is only the cost of a block that cannot be
-            // placed, which is the page size's business and not this number's.
-            constexpr uint32_t kPartRoom = 8u << 20;
             const uint32_t ceiling = std::max<uint32_t>(
-                shipped_size * larecomp::settings::model_mods_part_growth.Get(), kPartRoom);
+                shipped_size * larecomp::settings::model_mods_part_growth.Get(), 1u << 20);
             size_t filled = 0;
             std::vector<bool> claimed(effects.size(), false);
-            // What a pass had more of than one submesh holds, with the shader it is for.
-            std::vector<std::pair<uint32_t, Mesh>> spill;
-            std::vector<uint32_t> spill_semantics;
-            ShaderVertexSemantics(resource, spill_semantics);
 
             for (uint32_t shader = 0; shader < effects.size(); ++shader) {
                 Mesh part = ExtractShader(placed, part_shader_of, part_fallback, shader);
@@ -3593,16 +3517,6 @@ size_t BuildDonorCar(const VehicleMod& vehicle, const VehiclePlan& plan, Mesh me
                 offset.grow_ceiling = ceiling;
                 offset.grow_slack = 4096;
 
-                // More than one submesh can hold goes to the spare ones.
-                const size_t whole_triangles = part.indices.size() / 3;
-                if (lod <= 1 && whole_triangles > kSubmeshTriangles) {
-                    std::vector<Mesh> pieces = SplitByTriangles(part, kSubmeshTriangles);
-                    part = std::move(pieces.front());
-                    for (size_t i = 1; i < pieces.size(); ++i) {
-                        spill.emplace_back(shader, std::move(pieces[i]));
-                    }
-                }
-
                 RewriteStats stats;
                 std::string shader_error;
                 if (!RewriteDrawableGeometry(resource, part, 0, offset, shader_error, &stats)) {
@@ -3621,37 +3535,6 @@ size_t BuildDonorCar(const VehicleMod& vehicle, const VehiclePlan& plan, Mesh me
                                           ? std::format(", {} bone-local submesh(es) silenced",
                                                         stats.local_silenced)
                                           : std::string());
-                }
-            }
-
-            // The overflow of the passes above, each piece into a spare submesh of
-            // this drawable repointed at the shader it is for (the same borrowing
-            // the plate and a slot's foreign shaders use). Hosts are picked by
-            // vertex layout, so a paint piece lands in a submesh that can carry
-            // its normals and UVs. Run before the silencing below, which is what
-            // would otherwise empty every host.
-            for (auto& [wanted, piece] : spill) {
-                const uint32_t wanted_semantics =
-                    wanted < spill_semantics.size() && spill_semantics[wanted]
-                        ? spill_semantics[wanted]
-                        : CarVertexSemantics();
-                std::string spill_error;
-                const int32_t host = WriteIntoHost(
-                    resource, piece, wanted, "", effects, part_drawn, claimed, spill_error,
-                    PaintShade(plan, effects[wanted]), -1, nullptr, &spill_semantics,
-                    wanted_semantics);
-                if (host < 0) {
-                    LARECOMP_APP_ERROR("[mods] {}/vehicles/{}: {} {}: {} triangles had no spare "
-                                       "submesh: {}", vehicle.mod_name, car, name,
-                                       CarEffectName(effects[wanted]), piece.indices.size() / 3,
-                                       spill_error);
-                    continue;
-                }
-                if (lod == 0) {
-                    LARECOMP_APP_INFO("[mods]   {} {} <- {} more tris, in the spare {} submesh",
-                                      name, CarEffectName(effects[wanted]),
-                                      piece.indices.size() / 3,
-                                      CarEffectName(effects[static_cast<size_t>(host)]));
                 }
             }
 
@@ -3892,13 +3775,6 @@ size_t BuildDonorCar(const VehicleMod& vehicle, const VehiclePlan& plan, Mesh me
 
         const auto known = donor_names.find(child.hash);
         std::string name = known != donor_names.end() ? known->second : std::string();
-        // The game ships the GT-R's tune as a placeholder; gtr_restore makes the real one, but only while
-        // no mod's archive holds that file. Copying the placeholder here would keep the restored car from
-        // ever getting its tune (a car that crawls), so it stays out of the folder.
-        if (name == donor + ".xct" && donor == "vp_nsn_gtr_08" &&
-            larecomp::settings::restore_gtr_r35.Get()) {
-            continue;
-        }
         if (!name.empty() &&
             std::find(built.begin(), built.end(), name) != built.end()) {
             continue;
@@ -5525,15 +5401,6 @@ std::string StockRimName(const std::string& car) {
     return "whl_stk_" + car.substr(std::min<size_t>(3, car.size()));
 }
 
-// Stores a catalog index under 0xFFFF in a config: one byte under 255, the
-// marked spare bytes past it (hooks/rim_index.cpp).
-void WriteConfigRim(std::vector<uint8_t>& config, size_t index) {
-    const bool extended = index >= 0xFF;
-    config[kCarConfigRimHigh] = extended ? static_cast<uint8_t>(index >> 8) : 0;
-    config[kCarConfigRimMark] = extended ? kCarConfigRimMarked : 0;
-    config[kCarConfigRim] = static_cast<uint8_t>(index);
-}
-
 }  // namespace
 
 // Writes the catalog index of the car's own rim into a config that asks for it
@@ -5552,106 +5419,16 @@ int ResolveConfigRim(std::vector<uint8_t>& config, const std::vector<std::string
     const auto it = std::find(catalog.begin(), catalog.end(), StockRimName(car));
     if (it == catalog.end()) return -1;
     const size_t index = static_cast<size_t>(it - catalog.begin());
-    if (index >= 0xFFFF) return -1;
-    WriteConfigRim(config, index);
+    if (index >= 0xFF) {
+        if (index >= 0xFFFF) return -1;
+        config[kCarConfigRimHigh] = static_cast<uint8_t>(index >> 8);
+        config[kCarConfigRimMark] = kCarConfigRimMarked;
+    }
+    config[kCarConfigRim] = static_cast<uint8_t>(index);
     return static_cast<int>(index);
 }
 
 namespace {
-
-// The catalog each mod was made against, for the car configs it ships: the
-// eight lists as the game reads them with that mod alone installed -- its own
-// copy of a list, else the content's, else the shipped one -- each name once,
-// as the game numbers them (sub_8239A128 skips a name it already has).
-class NativeRimCatalogs {
- public:
-    // Before CombineWheelLists and PlanRimCatalog point the raw files at their
-    // rewritten lists: what is read here is what each mod itself shipped.
-    NativeRimCatalogs(const std::filesystem::path& source_archive,
-                      const std::vector<RawFile>& raw_files)
-        : source_archive_(source_archive) {
-        for (const RawFile& file : raw_files) {
-            for (size_t list = 0; list < kLists; ++list) {
-                if (!EqualsNoCase(file.archive_path, PathOf(list))) continue;
-                std::ifstream input(file.source, std::ios::binary);
-                own_[file.mod_name][list] = merge::Bytes(std::istreambuf_iterator<char>(input),
-                                                         std::istreambuf_iterator<char>());
-            }
-        }
-    }
-
-    const std::vector<std::string>& For(const std::string& mod_name) {
-        const auto cached = catalogs_.find(mod_name);
-        if (cached != catalogs_.end()) return cached->second;
-        if (!base_read_) ReadBase();
-        const auto own = own_.find(mod_name);
-        std::vector<std::string> catalog;
-        std::set<std::string> seen;
-        for (size_t list = 0; list < kLists; ++list) {
-            const merge::Bytes* text = &base_[list];
-            if (own != own_.end()) {
-                const auto mine = own->second.find(list);
-                if (mine != own->second.end()) text = &mine->second;
-            }
-            for (std::string& rim : merge::RimNames(*text))
-                if (seen.insert(rim).second) catalog.push_back(std::move(rim));
-        }
-        return catalogs_.emplace(mod_name, std::move(catalog)).first->second;
-    }
-
- private:
-    static constexpr size_t kLists = 8;
-
-    static std::string PathOf(size_t list) {
-        return list == 0 ? std::string("tune/vehicle/wheel_models.list")
-                         : std::format("tune/vehicle/wheel_models{:04d}.list", list);
-    }
-
-    void ReadBase() {
-        base_read_ = true;
-        Rpf3Reader stock;
-        const bool stock_open = stock.Open(source_archive_);
-        for (size_t list = 0; list < kLists; ++list) {
-            std::vector<DlcContent::Version> content = InstalledDlc().Versions(PathOf(list));
-            std::string text;
-            if (!content.empty()) {
-                base_[list] = std::move(content.back().data);
-            } else if (stock_open && ReadArchiveText(stock, PathOf(list), text)) {
-                base_[list].assign(text.begin(), text.end());
-            }
-        }
-    }
-
-    std::filesystem::path source_archive_;
-    std::map<std::string, std::map<size_t, merge::Bytes>> own_;
-    std::array<merge::Bytes, kLists> base_;
-    bool base_read_ = false;
-    std::map<std::string, std::vector<std::string>> catalogs_;
-};
-
-// Follows the rim a mod's config names by position to where that rim is in
-// the catalog the game will build (merge::MoveRimIndex): a mod installed after
-// the rim order was kept, or sharing a list with another mod, has its rims
-// further down than its author had them, and the number in the config then
-// named another mod's wheel. A rim it cannot follow becomes the car's own, by
-// name, which ResolveConfigRim resolves next. Returns whether the config
-// changed; `from` and `to` are the index asked for and the one written.
-bool MoveConfigRim(std::vector<uint8_t>& config, const std::vector<std::string>& native,
-                   const std::vector<std::string>& catalog, uint32_t& from, uint32_t& to) {
-    if (config.size() != kCarConfigSize || native.empty() || catalog.empty()) return false;
-    if (config[kCarConfigRimMark] == kCarConfigRimMarked) return false;  // ours already
-    from = config[kCarConfigRim];
-    if (from == 0xFF) return false;  // by name already
-    to = merge::MoveRimIndex(native, catalog, from);
-    if (to == from) return false;
-    if (to == merge::kRimByName || to >= 0xFFFF) {
-        to = merge::kRimByName;
-        config[kCarConfigRim] = 0xFF;
-        return true;
-    }
-    WriteConfigRim(config, to);
-    return true;
-}
 
 // The game reads eight wheel lists, and two mods can pick the same file name.
 // Only one copy of a path can ship, so what the later ones add is moved to the
@@ -6282,8 +6059,6 @@ void BuildModArchivesEnabled() {
         return;
     }
 
-    // Read before the two passes below send the wheel lists elsewhere.
-    NativeRimCatalogs native_rims(source_archive, raw_files);
     CombineWheelLists(source_archive, models_dir / ".cache", raw_files);
     const RimPlan rim_plan = PlanRimCatalog(source_archive, models_dir, models_dir / ".cache",
                                             raw_files);
@@ -6415,12 +6190,10 @@ void BuildModArchivesEnabled() {
             size > kRsc5HeaderSize &&
             (LoadBE32(head) == kLarcMagic || LoadBE32(head) == kRsc5Magic);
 
-        // A car config goes in with its rim index fitted to this catalog: one
-        // counted in the catalog the mod's author had is moved to where that
-        // rim is now (MoveConfigRim), and one that asks for the car's own rim
-        // by name is resolved, or the garage shows the car without wheels until
-        // it has been driven once (ResolveConfigRim).
-        if (!is_resource_file && size == kCarConfigSize && !rim_plan.catalog.empty() &&
+        // A car config that asks for its rim by name goes in with the index
+        // already resolved, or the garage shows the car without wheels until
+        // it has been driven once. See ResolveConfigRim.
+        if (!is_resource_file && size == kCarConfigSize && !rim_catalog.empty() &&
             key.size() > 4 && key.compare(key.size() - 4, 4, ".xcc") == 0) {
             std::vector<uint8_t> config;
             {
@@ -6429,29 +6202,14 @@ void BuildModArchivesEnabled() {
                               std::istreambuf_iterator<char>());
             }
             const uint8_t asked = config.size() == kCarConfigSize ? config[kCarConfigRim] : 0;
-            uint32_t from = 0, to = 0;
-            const bool moved = MoveConfigRim(config, native_rims.For(file.mod_name),
-                                             rim_plan.catalog, from, to);
-            if (moved && to != merge::kRimByName) {
-                LARECOMP_APP_INFO("[mods] {}: {}: rim {} of the catalog the mod was made for "
-                                  "is {} here ({})",
-                                  file.mod_name, file.archive_path, from, to,
-                                  rim_plan.catalog[to]);
-            } else if (moved) {
-                LARECOMP_APP_WARN("[mods] {}: {}: rim {} of the catalog the mod was made for is "
-                                  "not installed; the car's own rim is used",
-                                  file.mod_name, file.archive_path, from);
-            }
-            const int rim = ResolveConfigRim(config, rim_plan.catalog);
-            if (moved || rim >= 0) {
+            const int rim = ResolveConfigRim(config, rim_catalog);
+            if (rim >= 0) {
                 writer.Add(file.archive_path, std::move(config), static_cast<uint32_t>(size), 0);
                 taken_paths.push_back(std::move(key));
                 taken_sources.push_back(file.source);
-                if (rim >= 0) {
-                    LARECOMP_APP_INFO("[mods] {}: {} ({} bytes, rim byte {:#04x} resolved to "
-                                      "catalog index {})",
-                                      file.mod_name, file.archive_path, size, asked, rim);
-                }
+                LARECOMP_APP_INFO("[mods] {}: {} ({} bytes, rim byte {:#04x} resolved to "
+                                  "catalog index {})",
+                                  file.mod_name, file.archive_path, size, asked, rim);
                 continue;
             }
         }

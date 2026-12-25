@@ -216,6 +216,7 @@ set(LARECOMP_SOURCES
     src/mc_engine/hooks/vr_input.cpp
     src/mc_engine/hooks/vehicle.cpp
     src/mc_engine/hooks/vehicle_records.cpp
+    src/mc_engine/hooks/song_stats.cpp
     src/mc_engine/hooks/car_damage_texture.cpp
     src/mc_engine/hooks/freed_textures.cpp
     src/mc_engine/hooks/showroom.cpp
@@ -289,6 +290,7 @@ set(LARECOMP_SOURCES
     src/mc_engine/input/menu_mouse.cpp
     src/mc_engine/input/cursor_hide.cpp
     src/mc_engine/input/input_state.cpp
+    src/mc_engine/input/steam_echo.cpp
     src/mc_engine/input/mouse_look.cpp
     src/mc_engine/input/menu_drag_diag.cpp
     src/mc_engine/camera/camera_look.cpp
@@ -645,6 +647,9 @@ target_compile_features(larecomp_crash_report_test PRIVATE cxx_std_20)
 add_executable(larecomp_cocoa_window_test EXCLUDE_FROM_ALL src/gpu/cocoa_window_test.cpp)
 target_link_libraries(larecomp_cocoa_window_test PRIVATE rex::sdk)
 add_executable(larecomp_backend_choice_test EXCLUDE_FROM_ALL src/gpu/backend_choice_test.cpp)
+add_executable(larecomp_compat_switches_test EXCLUDE_FROM_ALL src/gpu/compat_switches_test.cpp)
+target_include_directories(larecomp_compat_switches_test PRIVATE thirdparty/plume)
+target_compile_features(larecomp_compat_switches_test PRIVATE cxx_std_20)
 # Wire format and delivery rules of the lobby chat (no game, no SDK, no network).
 add_executable(larecomp_session_address_test EXCLUDE_FROM_ALL src/mc_engine/online/session_address_test.cpp)
 add_executable(larecomp_room_leader_test EXCLUDE_FROM_ALL src/mc_engine/online/room_leader_test.cpp)
@@ -694,12 +699,26 @@ add_executable(larecomp_vehicle_sort_rules_test EXCLUDE_FROM_ALL
     src/mc_engine/hooks/vehicle_sort_rules_test.cpp)
 target_compile_features(larecomp_vehicle_sort_rules_test PRIVATE cxx_std_20)
 
+# The list of saves (src/profile/larecomp_profile_store.h), with folders it cannot read or name, has a check that needs no game:
+#   cmake --build <build dir> --target larecomp_profile_store_test, then run <build dir>/larecomp_profile_store_test (exit 0 = passed).
+add_executable(larecomp_profile_store_test EXCLUDE_FROM_ALL
+    src/profile/larecomp_profile_store_test.cpp
+    src/profile/larecomp_profile_store.cpp)
+target_compile_features(larecomp_profile_store_test PRIVATE cxx_std_20)
+
 # The copy of a save made before owned cars of missing models are dropped (src/mc_engine/hooks/save_keep.h) has a check that needs no game:
 #   cmake --build <build dir> --target larecomp_save_keep_test, then run <build dir>/larecomp_save_keep_test (exit 0 = passed).
 add_executable(larecomp_save_keep_test EXCLUDE_FROM_ALL
     src/mc_engine/hooks/save_keep_test.cpp)
 target_include_directories(larecomp_save_keep_test PRIVATE src/mc_engine/hooks)
 target_compile_features(larecomp_save_keep_test PRIVATE cxx_std_20)
+
+# The song entries taken out of the saved stats (src/mc_engine/hooks/song_stats.h) have a check that needs no game:
+#   cmake --build <build dir> --target larecomp_song_stats_test, then run <build dir>/larecomp_song_stats_test (exit 0 = passed).
+add_executable(larecomp_song_stats_test EXCLUDE_FROM_ALL
+    src/mc_engine/hooks/song_stats_test.cpp)
+target_include_directories(larecomp_song_stats_test PRIVATE src/mc_engine/hooks)
+target_compile_features(larecomp_song_stats_test PRIVATE cxx_std_20)
 
 # The rules of the string table bridge (src/mc_engine/menus/string_table_rules.h: the guest maps, which replacements are safe) have a check that needs no game:
 #   cmake --build <build dir> --target larecomp_string_table_rules_test, then run <build dir>/larecomp_string_table_rules_test (exit 0 = passed).
@@ -826,13 +845,14 @@ target_include_directories(larecomp_rear_view_shared_test PRIVATE src/mc_engine/
 add_executable(larecomp_pad_feed_test EXCLUDE_FROM_ALL
     src/mc_engine/ui/pad_feed_test.cpp)
 target_include_directories(larecomp_pad_feed_test PRIVATE src src/mc_engine/ui)
-# Which SDL the exe's own SDL code talks to (src/mc_engine/input/sdl_instance.h: the one-SDL rule, the wheel thread's two gates, the
-# SDL_GAMECONTROLLER_IGNORE_DEVICES list and its command-line reader) has a check that needs no game:
+# Which SDL the exe's own SDL code talks to (src/mc_engine/input/sdl_instance.h: the one-SDL rule, the wheel thread's two gates) and
+# that the game does not write SDL_GAMECONTROLLER_IGNORE_DEVICES (it hides devices from the joystick list) has a check that needs no game:
 #   cmake --build <build dir> --target larecomp_sdl_instance_test, then run <build dir>/larecomp_sdl_instance_test (exit 0 = passed).
 add_executable(larecomp_sdl_instance_test EXCLUDE_FROM_ALL
     src/mc_engine/input/sdl_instance_test.cpp)
 target_include_directories(larecomp_sdl_instance_test PRIVATE src src/mc_engine)
-target_compile_definitions(larecomp_sdl_instance_test PRIVATE LARECOMP_SHARED_SDL=1)  # as the exe: one SDL here (see larecomp_sdl3 below)
+target_compile_definitions(larecomp_sdl_instance_test PRIVATE LARECOMP_SHARED_SDL=1 "LARECOMP_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"")  # as the exe: one SDL here (see larecomp_sdl3 below)
+add_executable(larecomp_wheel_use_test EXCLUDE_FROM_ALL src/mc_engine/wheel/wheel_use_test.cpp)  # when a plugged-in wheel counts
 add_executable(larecomp_pad_diagnostics_test EXCLUDE_FROM_ALL src/mc_engine/input/pad_diagnostics_test.cpp)
 add_executable(larecomp_steering_trace_test EXCLUDE_FROM_ALL src/mc_engine/input/steering_trace_test.cpp)
 add_executable(larecomp_steering_feedback_test EXCLUDE_FROM_ALL src/mc_engine/input/steering_feedback_test.cpp)
@@ -1306,6 +1326,12 @@ if(Threads_FOUND)
     target_link_libraries(larecomp_input_state_test PRIVATE Threads::Threads)
 endif()
 
+# The keys and clicks Steam sends for a Steam Controller's own presses are swallowed (src/mc_engine/input/steam_echo_core.h):
+#   cmake --build <build dir> --target larecomp_steam_echo_test, then run <build dir>/larecomp_steam_echo_test (exit 0 = passed).
+add_executable(larecomp_steam_echo_test EXCLUDE_FROM_ALL
+    src/mc_engine/input/steam_echo_test.cpp)
+target_include_directories(larecomp_steam_echo_test PRIVATE src src/mc_engine)
+
 # The held-hour sources and the guest hooks that apply them before fog.
 add_executable(larecomp_time_of_day_test EXCLUDE_FROM_ALL
     src/mc_engine/gameplay/time_of_day_test.cpp)
@@ -1428,12 +1454,33 @@ target_include_directories(larecomp_keyboard_steering_test PRIVATE src src/mc_en
 if(Threads_FOUND)
     target_link_libraries(larecomp_keyboard_steering_test PRIVATE Threads::Threads)
 endif()
+# The camera shake's rate (src/mc_engine/camera/camera_shake_core.h) has a check that needs no game:
+#   cmake --build <build dir> --target larecomp_camera_shake_test, then run <build dir>/larecomp_camera_shake_test (exit 0 = passed).
+add_executable(larecomp_camera_shake_test EXCLUDE_FROM_ALL
+    src/mc_engine/camera/camera_shake_test.cpp)
+target_include_directories(larecomp_camera_shake_test PRIVATE src src/mc_engine)
+# The camera boom's position filter at any frame rate (src/mc_engine/camera/camera_boom_filter_core.h) has a check that needs no game:
+#   cmake --build <build dir> --target larecomp_camera_boom_filter_test, then run <build dir>/larecomp_camera_boom_filter_test (exit 0 = passed).
+add_executable(larecomp_camera_boom_filter_test EXCLUDE_FROM_ALL
+    src/mc_engine/camera/camera_boom_filter_test.cpp)
+target_include_directories(larecomp_camera_boom_filter_test PRIVATE src src/mc_engine)
+
 # The gameplay cameras' mouse look geometry (src/mc_engine/camera/camera_orbit_core.h, header only: the orbit about the car's middle, the mounted cameras turning
 # in place, the elevation limits) has a check that needs no game, and replays a recording made with cam_orbit_record:
 #   cmake --build <build dir> --target larecomp_camera_orbit_test, then run <build dir>/larecomp_camera_orbit_test [cam_orbit.csv] (exit 0 = passed).
 add_executable(larecomp_camera_orbit_test EXCLUDE_FROM_ALL
     src/mc_engine/camera/camera_orbit_test.cpp)
 target_include_directories(larecomp_camera_orbit_test PRIVATE src src/mc_engine)
+
+# The mouse's turn kept out of the camera boom's position filter (camera/boom_unturn_core.h), against a model of that filter.
+add_executable(larecomp_boom_unturn_test EXCLUDE_FROM_ALL
+    src/mc_engine/camera/boom_unturn_test.cpp)
+target_include_directories(larecomp_boom_unturn_test PRIVATE src src/mc_engine)
+
+# The UI movies' 30 a second steps and the blend between them (hooks/ui_glide_core.h), at several frame rates.
+add_executable(larecomp_ui_glide_test EXCLUDE_FROM_ALL
+    src/mc_engine/hooks/ui_glide_core_test.cpp)
+target_include_directories(larecomp_ui_glide_test PRIVATE src)
 
 # The mouse in the menus' pure part (src/mc_engine/input/menu_mouse_core.h, header only: the window -> stage mapping, the instance matrices, the row boxes and their hit test, the settings rows'
 # arrow zones, the click / hover / wheel plans, the press pacing, the highlight walk) has a check that needs no game:
@@ -1471,6 +1518,11 @@ endif()
 add_executable(larecomp_prompt_glyphs_test EXCLUDE_FROM_ALL
     src/mc_engine/input/prompt_glyphs_test.cpp)
 target_include_directories(larecomp_prompt_glyphs_test PRIVATE src src/mc_engine)
+# The keys that answer a script's controller question (src/mc_engine/input/script_keys.h):
+#   cmake --build <build dir> --target larecomp_script_keys_test, then run <build dir>/larecomp_script_keys_test (exit 0 = passed).
+add_executable(larecomp_script_keys_test EXCLUDE_FROM_ALL
+    src/mc_engine/input/script_keys_test.cpp)
+target_include_directories(larecomp_script_keys_test PRIVATE src src/mc_engine)
 # The free camera's flight, the pad, the recorder's chords and the raw track file (src/mc_engine/cinematic/freecam.h):
 #   cmake --build <build dir> --target larecomp_freecam_test, then run <build dir>/larecomp_freecam_test (exit 0 = passed).
 add_executable(larecomp_freecam_test EXCLUDE_FROM_ALL
@@ -1620,10 +1672,19 @@ else()
 
         add_executable(larecomp WIN32 ${LARECOMP_SOURCES} src/larecomp.rc
                        "${CMAKE_CURRENT_BINARY_DIR}/keycaps.rc")
+        # src/larecomp.rc embeds the application manifest (UTF-8 as the process code page), so the linker must not add
+        # its own. Not a .manifest source: merging one needs a manifest tool that not every toolchain has.
+        # CMake's link rule for clang++ says /MANIFEST:EMBED after every option a target can add, so the rule itself
+        # is changed (it counts for this folder's other programs too, which then have no manifest; that is the same
+        # to Windows as the default one for a 64-bit program). The option is for clang-cl and MSVC.
+        if(NOT MINGW)
+            string(REPLACE "/MANIFEST:EMBED" "/MANIFEST:NO" CMAKE_CXX_LINK_EXECUTABLE "${CMAKE_CXX_LINK_EXECUTABLE}")
+            target_link_options(larecomp PRIVATE "LINKER:/MANIFEST:NO")
+        endif()
         # The app icon (src/larecomp.ico, `1 ICON` in larecomp.rc): the resource compiler does not report ICON inputs as dependencies either,
         # so an edited icon would not rebuild the .rc without this. The same for MinGW (windres -> llvm-rc reads the same .rc).
         set_source_files_properties(src/larecomp.rc PROPERTIES
-                                    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/larecomp.ico;${CMAKE_CURRENT_SOURCE_DIR}/src/larecomp_version.h")
+                                    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/larecomp.ico;${CMAKE_CURRENT_SOURCE_DIR}/src/larecomp_version.h;${CMAKE_CURRENT_SOURCE_DIR}/src/larecomp.manifest")
     else()
         add_executable(larecomp ${LARECOMP_SOURCES})
     endif()
@@ -1637,9 +1698,6 @@ else()
     # The launcher's file lists and tools/prebuilt-local must follow the new set (R7 of the plan).
     if(NOT LARECOMP_PUBLIC_ARCHIVE_ONLY)
         rexglue_setup_target(larecomp)
-        # SIMDe asks for vectorized loops that Clang cannot always do; the warning repeats on every
-        # generated file.
-        target_compile_options(larecomp_recompiled PRIVATE -Wno-pass-failed)
     endif()
     if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         if(NOT LARECOMP_PUBLIC_ARCHIVE)
@@ -2355,6 +2413,9 @@ else()
     # The frame maths of the ASPECT RATIO setting (src/mc_engine/display/frame_fit.h) has a check that needs no game:
     # cmake --build <dir> --target larecomp_frame_fit_test, then run it (exit 0 = passed).
     add_executable(larecomp_frame_fit_test EXCLUDE_FROM_ALL src/mc_engine/display/frame_fit_test.cpp)
+    # The shape of a photo taken in a window that is not 16:9 (src/mc_engine/display/picture_shape.h) has a check that needs no game:
+    # cmake --build <dir> --target larecomp_picture_shape_test, then run it (exit 0 = passed).
+    add_executable(larecomp_picture_shape_test EXCLUDE_FROM_ALL src/mc_engine/display/picture_shape_test.cpp)
     # The FULLSCREEN RESOLUTION list's rules (mc_engine/display/display_sizes.h) have a check that needs no
     # display, no SDK and no GPU: cmake --build <dir> --target larecomp_display_sizes_test, then run
     # larecomp_display_sizes_test (exit 0 = passed).
@@ -2655,7 +2716,6 @@ else()
         src/mc_engine/online/server_abuse/server_abuse.cpp
         thirdparty/monocypher/monocypher.c
     )
-    larecomp_enable_sqlite_store(larecomp_master_server)
     # Host test of the master server contract: --data-dir, /status, SIGTERM
     # and systemd socket activation on loopback only.
     add_executable(larecomp_master_server_test EXCLUDE_FROM_ALL
@@ -2665,7 +2725,6 @@ else()
         src/mc_engine/online/rate_my_ride/rmr_protocol.cpp
         thirdparty/monocypher/monocypher.c
     )
-    larecomp_enable_sqlite_store(larecomp_master_server_test)
     if(WIN32)
         target_compile_definitions(larecomp_master_server_test PRIVATE _CRT_SECURE_NO_WARNINGS)
         target_link_libraries(larecomp_master_server_test PRIVATE ws2_32)
@@ -2682,7 +2741,6 @@ else()
         src/mc_engine/online/rate_my_ride/rmr_protocol.cpp
         thirdparty/monocypher/monocypher.c
     )
-    larecomp_enable_sqlite_store(larecomp_master_admin_test)
     if(WIN32)
         target_compile_definitions(larecomp_master_admin_test PRIVATE _CRT_SECURE_NO_WARNINGS)
         target_link_libraries(larecomp_master_admin_test PRIVATE ws2_32)
@@ -2716,15 +2774,11 @@ else()
         src/mc_engine/online/master_server/identity_registry.cpp
         thirdparty/monocypher/monocypher.c
     )
-    larecomp_enable_sqlite_store(larecomp_identity_registry_limits_test)
-    target_compile_definitions(larecomp_identity_registry_limits_test PRIVATE LARECOMP_SQLITE_TEST=1)
     add_executable(larecomp_identity_registry_startup_test EXCLUDE_FROM_ALL
         src/mc_engine/online/master_server/identity_registry_startup_test.cpp
         src/mc_engine/online/master_server/identity_registry.cpp
         thirdparty/monocypher/monocypher.c
     )
-    larecomp_enable_sqlite_store(larecomp_identity_registry_startup_test)
-    target_compile_definitions(larecomp_identity_registry_startup_test PRIVATE LARECOMP_SQLITE_TEST=1)
     if(WIN32)
         target_compile_definitions(larecomp_identity_registry_startup_test PRIVATE _CRT_SECURE_NO_WARNINGS)
         target_link_libraries(larecomp_identity_registry_startup_test PRIVATE ws2_32)
@@ -2837,8 +2891,6 @@ else()
         src/mc_engine/online/master_server/identity_registry.cpp
         ${LARECOMP_ONLINE_TOOL_SOURCES}
     )
-    larecomp_enable_sqlite_store(larecomp_online_tool_identity_test)
-    target_compile_definitions(larecomp_online_tool_identity_test PRIVATE LARECOMP_SQLITE_TEST=1)
     target_include_directories(larecomp_online_tool_identity_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     if(WIN32)
         target_link_libraries(larecomp_online_tool_identity_test PRIVATE ws2_32 crypt32)
@@ -2864,8 +2916,6 @@ else()
         src/mc_engine/online/master_server/identity_registry.cpp
         thirdparty/monocypher/monocypher.c
     )
-    larecomp_enable_sqlite_store(larecomp_identity_adapter_test)
-    target_compile_definitions(larecomp_identity_adapter_test PRIVATE LARECOMP_SQLITE_TEST=1)
     target_include_directories(larecomp_identity_adapter_test BEFORE PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/mc_engine/online/identity/test/stubs")
     # the identity sources include settings/immortal.h (no exit-time destructors); the stubs above still win
@@ -3240,8 +3290,10 @@ else()
                     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/assets/D3D12/LICENCE-MIT.txt")
             endif()
         endif()
+    endif()
 
-        # The Windows executable embeds these as resources.
+    # The Windows executable embeds these as resources; Linux and the Mac read them beside the executable.
+    if(NOT WIN32)
         larecomp_stage(larecomp assets/achievements.toml data SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/achievements.toml")
         larecomp_stage(larecomp keycaps data DIRECTORY SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/keycaps")
     endif()
