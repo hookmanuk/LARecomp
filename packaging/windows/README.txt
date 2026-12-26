@@ -51,7 +51,7 @@ Files
 What you build is for you, not for sharing.
 
 Credits and licences
-This is a modified version of LARecomp 1.0.2 (https://github.com/mzzvxm/LARecomp) by mzzvxm,
+This is a modified version of LARecomp 1.0.4 (https://github.com/mzzvxm/LARecomp) by mzzvxm,
 BadassBaboon, RenanQueiroz and contributors, under GPL-3.0-only with additional terms: see
 LICENSE, LICENSE-ADDITIONAL-TERMS.md and NOTICE in setup\project, with the full source. It is not
 made or supported by the LARecomp team: please do not send them problems with it.

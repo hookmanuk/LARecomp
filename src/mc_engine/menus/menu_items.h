@@ -36,6 +36,8 @@ enum ActionId {
     kActionKeyboardPage,
     // RESET on the camera pages: the page's settings go back to their defaults.
     kActionResetChaseCamera, kActionResetCockpitCamera,
+    // CONTROLLER: the steering wheel setup window (mc_engine/ui/wheel_setup.cpp).
+    kActionWheelSetup,
     // VR fork: the VR page's RECENTER.
     kActionVrRecenter
 };

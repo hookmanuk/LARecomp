@@ -2,6 +2,7 @@
 
 #include "scene.h"
 #include "depth_offset_rules.h"
+#include "compat_switches_settings.h"
 #include "denoiser_reference_request.h"
 #include "denoiser_setting.h"
 #include "car_body_decal_link.h"
@@ -97,6 +98,7 @@
 #include "upscaler_math.h"
 #include "variant_wait.h"
 #include "watch.h"
+#include "mc_engine/input/adaptive_triggers.h"
 
 
 
@@ -890,6 +892,18 @@ void Scene::ResetListState() {
 void Scene::BeginFrame(plume::RenderCommandList* list, uint32_t slot) {
   const cpu_timing::Scope cpu_scope(cpu_timing::Section::kFrameBegin);
   view_context::BeginFrame(larecomp::settings::mcla_gpu_online_view_legacy.Get());
+  cutout_test_ = compat::ParseCutoutTest(larecomp::settings::mcla_gpu_cutout_test.Get());
+  cutout_leave_out_ = compat::ParseCutoutLeaveOut(larecomp::settings::mcla_gpu_cutout_leave_out.Get());
+  cutout_late_depth_ = compat::FixesCutouts(compat::ParseCutoutFix(larecomp::settings::mcla_gpu_cutout_late_depth.Get()),
+                                            compat::g_d3d12_intel_arc, compat::g_d3d12_intel_arc);
+  cutout_magenta_ = larecomp::settings::mcla_gpu_cutout_magenta.Get();
+  cutout_counts_ = {};
+  cutout_passes_ = {};
+  main_colour_clears_ = 0;
+  cutout_depth_owed_ = false;
+  cutout_clear_due_ = false;
+  cutout_depth_clear_ = {};
+  cutout_depth_clears_ = 0;
   const auto context = view_context::Current();
   if (view_context_tracker_.Observe(scene_noise::Get().presents.load(std::memory_order_relaxed),
                                     view_context::HasStamp(), context)) {
@@ -2147,6 +2161,61 @@ Scene::Skip Scene::Prepare(const DrawView& view, const ConstantBanks::Banks& ban
   // The memo above keeps the packed word. The draw target supplies the actual scale.
   // CHECK: at 1x compare the two bloom paths bit for bit on both APIs.
   d.key.ps_variant = variant_wait::BloomWord(d.key.ps_variant, scale.unit(), skip_identity_bloom_);
+  const bool cutout_tests = ComputeAlphaTest(s).discard;
+  const bool cutout_coverage = s.color_control.alpha_to_mask_enable;
+  bool cutout_colour = false;
+  if (cutout_tests || cutout_coverage) {
+    for (uint32_t i = 0; i < d.key.color_count; ++i) {
+      cutout_colour |= UnpackBlend(d.key.blend[i]).renderTargetWriteMask != 0;
+    }
+    const bool cuts = larecomp::shaderpack::chain::SpecOf(d.key.ps_variant) != 0;
+    cutout_counts_.Add(cutout_tests, cutout_coverage, cuts, cutout_colour);
+    const xreg::RB_DEPTHCONTROL dc = s.depth_control;
+    const bool main_depth = s.depth_bound && temporal::MainDepthSamples(DepthEdramKey(s)) != 0;
+    const bool blended = d.key.color_count != 0 && UnpackBlend(d.key.blend[0]).blendEnabled;
+    const bool depth_tested = s.depth_bound && dc.z_enable;
+    compat::CutoutClass c;
+    c.targets = uint8_t(d.key.color_count);
+    c.mask = d.key.color_count != 0 ? uint8_t(UnpackBlend(d.key.blend[0]).renderTargetWriteMask) : uint8_t(0);
+    c.depth_func = uint8_t(dc.zfunc);
+    c.clears = uint8_t((std::min)(main_colour_clears_, 3u));
+    c.main_depth = main_depth;
+    c.depth_tested = depth_tested;
+    c.depth_write = depth_tested && dc.z_write_enable;
+    c.stencil = s.depth_bound && dc.stencil_enable;
+    c.blended = blended;
+    c.tested = cutout_tests;
+    c.to_coverage = cutout_coverage;
+    c.dithered = s.color_control.alpha_to_mask_offset0 != s.color_control.alpha_to_mask_offset1;
+    c.cuts = cuts;
+    c.collector = d.ps && (d.ps->features & ShaderStore::FeatureBit(larecomp::shaderpack::kFeatureShadowFilter)) != 0;
+    if (d.key.color_count != 0) {
+      const EdramKey color = ColorEdramKey(s, 0);
+      c.main_colour = temporal::MainColorSamples(color) != 0;
+      c.format = color.format;
+    }
+    const compat::CutoutPass pass = compat::ClassifyCutout(main_depth, cutout_colour, c.main_colour, c.collector);
+    const compat::CutoutAction act = compat::ActOnCutout(cutout_leave_out_, cutout_late_depth_, pass, depth_tested,
+                                                         blended, c.stencil, cutout_depth_owed_);
+    cutout_passes_.Add(c, act);
+    if (pass == compat::CutoutPass::kPrePass || pass == compat::CutoutPass::kPrePassColour) {
+      cutout_depth_owed_ |= act.depth_off || act.leave_out || act.clear_after;
+      cutout_clear_due_ |= act.clear_after;
+    }
+    if (act.leave_out) {
+      *no_effect = true;
+      *no_effect_reason = NoEffect::kCulled;
+      return Skip::kCount;
+    }
+    // The key is what is drawn with, the state what the EDRAM tracking reads.
+    if (act.depth_off) {
+      d.key.depth &= ~2u;  // depth write (pipelines.cpp)
+      d.state.depth_control.z_write_enable = 0;
+    } else if (act.depth_on) {
+      d.key.depth |= 2u;
+      d.state.depth_control.z_write_enable = 1;
+    }
+  }
   // The UI layer split (frame_layers.h): a draw into the UI target after the composite marker
   // gets the alpha blend that collects coverage, in the key only (the memo above keeps the game's).
   if (layers_ && layers_->ui_phase() && d.key.color_count != 0) {
@@ -2724,6 +2793,16 @@ Scene::Skip Scene::Prepare(const DrawView& view, const ConstantBanks::Banks& ban
                                   d.vs->texture_fetch_mask, ps_fetch_mask, shared);
   }
   Lap(Stage::kTextures);
+  if (larecomp::settings::mcla_gpu_motion_blur_log.Get()) {
+    blur_log_ids_ |= temporal::StencilIdsWritten(d.state);
+  }
+  if (cutout_colour && uint32_t(d.viewport.viewport.width) * uint32_t(d.viewport.viewport.height) > cutout_width_ * cutout_height_) {
+    cutout_width_ = uint32_t(d.viewport.viewport.width);
+    cutout_height_ = uint32_t(d.viewport.viewport.height);
+  }
+  if (cutout_test_ != compat::CutoutTest::kGame && larecomp::shaderpack::chain::SpecOf(d.key.ps_variant) != 0) {
+    compat::ApplyCutoutTest(cutout_test_, shared.alpha_threshold, shared.alpha_to_mask);
+  }
   if (temporal_ && temporal_->active()) {
     NoteTemporal(view, banks, d, shared);
   }
@@ -2733,8 +2812,14 @@ Scene::Skip Scene::Prepare(const DrawView& view, const ConstantBanks::Banks& ban
   if (ui_model) {
     PutUiModelInGameView(banks, d);
   }
-  if (cut_blur_pending_ && r.ps_identity == temporal::kAnchorPs && r.vs_identity == temporal::kAnchorVs) {
-    NeutralizeAnchorBlur(banks, d);
+  if (r.ps_identity == temporal::kAnchorPs && r.vs_identity == temporal::kAnchorVs) {
+    const bool held = still_vehicles_pending_;
+    if (cut_blur_pending_ || still_vehicles_pending_) {
+      NeutralizeAnchorBlur(banks, d);
+    }
+    if (larecomp::settings::mcla_gpu_motion_blur_log.Get()) {
+      LogAnchorBlur(d, held);
+    }
   }
   // The variant pack's features that read constants after the shared block (the sun shadow collector's soft lookup 16 bytes, the car paint's
   // self-reflection and the chrome's 112, the UI sharpening 16 ...): one span with the shared constants and the blocks, each where the chain
@@ -3089,6 +3174,11 @@ void Scene::NoteAnchorCut(const ConstantBanks::Banks& banks) {
   anchor_cut_ = std::exchange(preset_cut_, false);
   if (anchor_cut_ && temporal_ && temporal_->active()) temporal_->NoteRequestedCut();
   cut_blur_pending_ = false;
+  // A menu that stops the game: the vehicles get no motion blur (cut_request.h, THE PAUSED CAR). The frame's menu state is the
+  // game thread's stamp of this frame (view_context.h); a frame without one has no menu.
+  const view_context::Context context = view_context::Current();
+  still_vehicles_pending_ = larecomp::settings::mcla_gpu_pause_car_blur_fix.Get() &&
+                            cut::VehiclesStandStill(context.menu != gbuffer::MenuState::kNone, context.session);
   if (!cut::Global().Pending()) {
     return;  // the usual frame: one atomic load
   }
@@ -3121,17 +3211,18 @@ void Scene::NoteAnchorCut(const ConstantBanks::Banks& banks) {
 }
 
 void Scene::NeutralizeAnchorBlur(const ConstantBanks::Banks& banks, PreparedDraw& d) {
-  cut_blur_pending_ = false;
-  if (!larecomp::settings::mcla_cam_cut_blur_fix.Get()) {
+  const bool cut_frame = std::exchange(cut_blur_pending_, false) && larecomp::settings::mcla_cam_cut_blur_fix.Get();
+  const bool still_vehicles = std::exchange(still_vehicles_pending_, false);
+  if (!cut_frame && !still_vehicles) {
     return;
   }
   static_assert(sizeof(float) * 256 * 4 == guest::kConstantBankBytes, "the pixel bank is 256 registers of 4 floats");
   alignas(16) float host[256 * 4];
   SwapBankToHost(banks.ps.data(), reinterpret_cast<uint8_t*>(host));
-  if (!cut::NeutralizeMotionBlur(host)) {
+  if (!cut::NeutralizeMotionBlur(host, cut_frame ? 0 : cut::kFirstVehicleSlot)) {
     if (cut_blur_refused_++ < 4) {
-      REXLOG_WARN("[gpu] cut: the anchor's view-projection or frame size (c8 to c11, c62) is not usable: the motion blur keeps the game's "
-                  "own matrices on this cut");
+      REXLOG_WARN("[gpu] the anchor's view-projection or frame size (c8 to c11, c62) is not usable: the motion blur keeps the game's "
+                  "own matrices on this frame");
     }
     return;
   }
@@ -3141,6 +3232,26 @@ void Scene::NeutralizeAnchorBlur(const ConstantBanks::Banks& banks, PreparedDraw
   }
   std::memcpy(span.cpu, host, guest::kConstantBankBytes);
   d.ps_constants = span;
+}
+
+void Scene::LogAnchorBlur(const PreparedDraw& d, bool held) {
+  const uint32_t ids = std::exchange(blur_log_ids_, 0u);
+  float host[256 * 4];
+  std::memcpy(host, d.ps_constants.cpu, sizeof(host));
+  double vehicle = 0.0;
+  uint32_t vehicles = 0;
+  for (uint32_t k = cut::kFirstVehicleSlot; k < cut::kBlurSlots; ++k) {
+    if (!(ids & (1u << k))) {
+      continue;
+    }
+    ++vehicles;
+    const double length = cut::BlurStreakPixels(host, k);
+    if (!(length <= vehicle)) {
+      vehicle = length;
+    }
+  }
+  REXLOG_INFO("[gpu] motion blur: frame {} menu {} held {} vehicles {} streak {:.4f} world {:.4f}", frame_serial_,
+              view_context::MenuName(view_context::Current().menu), held ? 1 : 0, vehicles, vehicle, cut::BlurStreakPixels(host, 0));
 }
 
 void Scene::ApplyFetch(const FetchMemo& m, uint32_t slot, SharedConstants& sc) {
@@ -5065,9 +5176,15 @@ void Scene::OnClear(const ClearRecord& record, plume::RenderCommandList* list) {
                   x1, y1, static_cast<const void*>(target),
                   static_cast<const void*>(target->texture.get()), target->height);
     }
+    const float* shown = color;
+    const float magenta[4] = {4.0f, 0.0f, 4.0f, color[3]};
+    if (temporal::MainColorSamples(key) != 0) {
+      ++main_colour_clears_;
+      if (cutout_magenta_) shown = magenta;
+    }
     // What the hardware stores: the colour times 2^exp_bias, in the format.
     float value[4];
-    EncodeColorClear(key.format, color_info.color_exp_bias, color, value);
+    EncodeColorClear(key.format, color_info.color_exp_bias, shown, value);
     plume::RenderFramebuffer* framebuffer =
         edram_->ClearColor(list, *target, plume::RenderRect(x0, y0, x1, y1), value);
     bound_.framebuffer = framebuffer;
@@ -5125,6 +5242,9 @@ void Scene::OnClear(const ClearRecord& record, plume::RenderCommandList* list) {
                   (record.flags & kEventHasRect) != 0, header_height, tiling_detected, x0, y0,
                   x1, y1, static_cast<const void*>(target),
                   static_cast<const void*>(target->texture.get()), target->height);
+    }
+    if ((flags & 0x10u) != 0 && temporal::MainDepthSamples(key) != 0) {
+      cutout_depth_clear_ = {key, plume::RenderRect(x0, y0, x1, y1), record.z, true};
     }
     plume::RenderFramebuffer* framebuffer = edram_->ClearDepthStencil(
         list, *target, plume::RenderRect(x0, y0, x1, y1), (flags & 0x10u) != 0,
@@ -5196,6 +5316,9 @@ void Scene::OnResolve(const ResolveRecord& record, plume::RenderCommandList* lis
   const ResolveCache::Summary summary = resolve_->Execute(record, list, float_scene,
                                                           visual_mask_ & vis::Bit(vis::kHdr),
                                                           sample || picture_copy_target_ || mirror_copy ? &capture : nullptr);
+  if (compat::ClearsPrePassDepth(cutout_clear_due_, summary.clears_main_colour)) {
+    ClearPrePassDepth(list);
+  }
   if (mirror_copy && capture.product) {
     mirror_view_->NoteSceneCopy(capture.product, {capture.gain, capture.swap_rb, capture.ceiling_7e3 ? 31.875f : 65504.0f});
   }
@@ -5464,6 +5587,21 @@ void Scene::OnResolve(const ResolveRecord& record, plume::RenderCommandList* lis
   // everything again.
   ResetListState();
   marked_framebuffer_ = nullptr;
+}
+
+void Scene::ClearPrePassDepth(plume::RenderCommandList* list) {
+  cutout_clear_due_ = false;
+  if (!list || !cutout_depth_clear_.seen) return;
+  const EdramTargets::Target* found = edram_->Find(cutout_depth_clear_.key);
+  if (!found || !found->texture) return;
+  bool unset = false;
+  EdramTargets::Target* depth = edram_->Get(cutout_depth_clear_.key, found->height, found->scale, 0, list, &unset);
+  if (!depth) return;
+  pass_timing_->Mark(list, "clear");
+  if (edram_->ClearDepthStencil(list, *depth, cutout_depth_clear_.rect, true, false, cutout_depth_clear_.z, 0)) {
+    ++cutout_depth_clears_;
+  }
+  list->setFramebuffer(nullptr);
 }
 
 void Scene::BeforeHudMapReplay(plume::RenderCommandList* list) {
@@ -5851,10 +5989,63 @@ void Scene::OnPresent() {
   // lists opened: an idle present has no list and a flush opens a second one).
   preset_anchor_ = false;
   scene_noise::OnPresent();
+  ReportCutouts();
   cpu_scope.Stop();
   if (window_.frames >= kReportInterval) {
     Report("interval");
   }
+}
+
+void Scene::ReportCutouts() {
+  if (!textures_ || !edram_) return;
+  const bool driving = larecomp::triggers::IsDriving();
+  const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const uint32_t width = cutout_width_, height = cutout_height_;
+  cutout_width_ = cutout_height_ = 0;
+  if (!driving) {
+    cutout_report_.Due(now, false, {});
+    return;
+  }
+  // A frame with no cut-out drawn has nothing to report, and the line is not worth building every frame.
+  if (width != 0) cutout_seen_width_ = width, cutout_seen_height_ = height;
+  if (cutout_passes_.used == 0 || cutout_seen_width_ == 0 || now - cutout_looked_at_ < 0.5) return;
+  cutout_looked_at_ = now;
+  const bool d3d12 = ActiveBackend() == Backend::kD3D12;
+  std::string switches = compat::Describe(
+      compat::ParseCpuDecompress(larecomp::settings::mcla_gpu_cpu_decompress.Get()),
+      larecomp::settings::mcla_gpu_alpha_floor_coarse.Get(), compat::RunningD3D12().discard_targets,
+      compat::RunningD3D12(), larecomp::settings::mcla_gpu_d3d12_compare_all.Get());
+  const auto add = [&switches](std::string_view text) {
+    if (!switches.empty()) switches += ", ";
+    switches += text;
+  };
+  if (cutout_test_ == compat::CutoutTest::kNever) add("mcla_gpu_cutout_test = never");
+  if (cutout_test_ == compat::CutoutTest::kHalf) add("mcla_gpu_cutout_test = half");
+  if (cutout_leave_out_ == compat::CutoutLeaveOut::kPrePass) add("mcla_gpu_cutout_leave_out = prepass");
+  if (cutout_leave_out_ == compat::CutoutLeaveOut::kColour) add("mcla_gpu_cutout_leave_out = colour");
+  if (cutout_leave_out_ == compat::CutoutLeaveOut::kShadows) add("mcla_gpu_cutout_leave_out = shadows");
+  const std::string late_depth = larecomp::settings::mcla_gpu_cutout_late_depth.Get();
+  if (late_depth != "auto" || cutout_late_depth_) {
+    add("mcla_gpu_cutout_late_depth = " + late_depth + (cutout_late_depth_ ? " (in force)" : ""));
+  }
+  if (cutout_magenta_) add("mcla_gpu_cutout_magenta = true");
+  const std::string setup = std::format(
+      "{}, MSAA {} sample(s), upscaler {}, cut-outs drawn at {}x{}, switches: {}",
+      d3d12 ? "Direct3D 12" : "Vulkan", edram_->msaa_level(),
+      UpscalerRunning() ? UpscalerName(temporal_->frame().upscaler) : "off", cutout_seen_width_, cutout_seen_height_,
+      switches.empty() ? "none" : switches);
+  // Logged again when other passes appear: night and day have different ones.
+  if (!cutout_report_.Due(now, true, setup + " | " + cutout_passes_.Classes())) return;
+  const compat::CutoutCounts& n = cutout_counts_;
+  const TextureCache::Made& made = textures_->made();
+  REXLOG_INFO("[gpu] cut-outs: {} | this frame's cut-out draws: {} with the shader that can discard, {} without; "
+              "{} write colour, {} depth only; {} alpha tested, {} by coverage alone | textures made: {} BC1, {} BC2, "
+              "{} BC3, {} other blocks, {} decompressed, {} uncompressed; {} mip levels never written; on D3D12 copied "
+              "from an upload buffer in copy-destination state, then moved to shader-read",
+              setup, n.variant, n.no_variant, n.colour, n.depth_only, n.by_test, n.by_coverage, made.bc1,
+              made.bc2, made.bc3, made.other_block, made.decompressed, made.uncompressed, made.unwritten_levels);
+  REXLOG_INFO("[gpu] cut-out passes this frame, {} main colour clears, main depth cleared {} time(s) after the day pre-pass: {}",
+              main_colour_clears_, cutout_depth_clears_, cutout_passes_.Describe());
 }
 
 void Scene::Finish() {

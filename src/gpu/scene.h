@@ -65,6 +65,7 @@
 
 #include <plume_render_interface.h>
 
+#include "compat_switches.h"
 #include "constants.h"
 #include "draw_census.h"
 #include "draw_target_memo.h"
@@ -588,6 +589,8 @@ class Scene {
   // The anchor draw of a requested cut: its motion blur's previous-frame matrices (c69 to c164) become this frame's own, in a copy of
   // the pixel constants that only this draw reads.
   void NeutralizeAnchorBlur(const ConstantBanks::Banks& banks, PreparedDraw& d);
+  // mcla_gpu_motion_blur_log: the streaks of the matrices the anchor's draw is given.
+  void LogAnchorBlur(const PreparedDraw& d, bool held);
   void Report(const char* why);
 
   ShaderStore& shaders_;
@@ -750,12 +753,39 @@ class Scene {
   // the set search; the entry is checked as the search checks a way.
   std::array<FetchMemo*, guest::kFetchGroupCount> last_fetch_{};
   uint64_t frame_serial_ = 0;
+  // The cut-out comparison switches (compat_switches.h), read at each frame's start, and what the
+  // frame's cut-out draws were, for their line in the log.
+  void ReportCutouts();
+  compat::CutoutTest cutout_test_ = compat::CutoutTest::kGame;
+  compat::CutoutLeaveOut cutout_leave_out_ = compat::CutoutLeaveOut::kNone;
+  bool cutout_late_depth_ = false, cutout_magenta_ = false;
+  uint32_t main_colour_clears_ = 0;  // this frame's
+  bool cutout_depth_owed_ = false;   // a pre-pass draw of this frame left no depth
+  // A day pre-pass whose depth is to be cleared (compat::ClearsPrePassDepth), and the frame's last
+  // clear of the main depth, which says what to clear and with which value.
+  bool cutout_clear_due_ = false;
+  struct DepthClear {
+    EdramKey key;
+    plume::RenderRect rect;
+    float z = 0.0f;
+    bool seen = false;
+  } cutout_depth_clear_;
+  uint32_t cutout_depth_clears_ = 0;  // this frame's, after the day pre-pass
+  void ClearPrePassDepth(plume::RenderCommandList* list);
+  compat::CutoutPasses cutout_passes_;
+  double cutout_looked_at_ = 0.0;
+  compat::CutoutCounts cutout_counts_;
+  compat::CutoutReport cutout_report_;
+  uint32_t cutout_seen_width_ = 0, cutout_seen_height_ = 0;
+  uint32_t cutout_width_ = 0, cutout_height_ = 0;  // the largest viewport of a cut-out draw with colour
   view_context::Tracker view_context_tracker_;
   bool sample_env_light_ = false;
   // The scene camera's cut (NoteAnchorCut): this frame's anchor is the frame of a cut the game asked for / that anchor draw has not
   // had its blur constants made neutral yet.
   bool anchor_cut_ = false;
   bool cut_blur_pending_ = false;
+  uint32_t blur_log_ids_ = 0;  // the stencil vehicle IDs written since the last anchor, while the log is on
+  bool still_vehicles_pending_ = false;  // this anchor's draw takes no vehicle motion (the game is paused)
   uint32_t cut_frames_ = 0;
   uint32_t cut_blur_refused_ = 0;
   // SceneBias's value for the frame it was worked out in.

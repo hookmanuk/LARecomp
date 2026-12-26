@@ -1,4 +1,4 @@
-From 6bb1bc81470cbbb0de60c30423b7c1695f8b2fab Mon Sep 17 00:00:00 2001
+From 192753da54d37daafb9793b5d0de475cde6505e4 Mon Sep 17 00:00:00 2001
 From: hookmanuk <matt@hookman.co.uk>
 Date: Thu, 29 Oct 2026 08:18:57 +0000
 Subject: [PATCH 1/2] Vulkan: VR hooks (VulkanVrHooks): extra instance/device
@@ -12,7 +12,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 57 insertions(+)
 
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
-index 9f52b8c..a7e1ed8 100644
+index bdb1812..0ed4778 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
 @@ -132,6 +132,12 @@ namespace plume {
@@ -28,7 +28,7 @@ index 9f52b8c..a7e1ed8 100644
      // Common functions.
  
      static uint32_t roundUp(uint32_t value, uint32_t powerOf2Alignment) {
-@@ -4087,6 +4093,9 @@ namespace plume {
+@@ -4089,6 +4095,9 @@ namespace plume {
          uint32_t queueIndex = 0;
          uint32_t lowestCount = UINT_MAX;
          for (uint32_t i = 0; i < queues.size(); i++) {
@@ -38,7 +38,7 @@ index 9f52b8c..a7e1ed8 100644
              uint32_t virtualQueueCount = uint32_t(queues[i].virtualQueues.size());
              if (virtualQueueCount < lowestCount) {
                  queueIndex = i;
-@@ -4621,6 +4630,11 @@ namespace plume {
+@@ -4623,6 +4632,11 @@ namespace plume {
                  queueCreateInfo.pQueuePriorities = queuePriorities.data();
                  queueCreateInfos.emplace_back(queueCreateInfo);
                  queueFamilies[i].queues.resize(queueCreateInfo.queueCount);
@@ -50,7 +50,7 @@ index 9f52b8c..a7e1ed8 100644
              }
          }
  
-@@ -4633,6 +4647,31 @@ namespace plume {
+@@ -4635,6 +4649,31 @@ namespace plume {
              enabledExtensions.push_back(extension.c_str());
          }
  
@@ -82,7 +82,7 @@ index 9f52b8c..a7e1ed8 100644
          VkDeviceCreateInfo createInfo = {};
          createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
          createInfo.pNext = createDeviceChain;
-@@ -5262,6 +5301,10 @@ namespace plume {
+@@ -5264,6 +5303,10 @@ namespace plume {
          }
  #   endif
  
@@ -137,7 +137,7 @@ index 062fb98..8099767 100644
 2.49.0.windows.1
 
 
-From 75ac0026f55e42677b2ba51d01f58b95ad813429 Mon Sep 17 00:00:00 2001
+From aadcdea47ad07d21ed06f8daecf3ed16a83ec0af Mon Sep 17 00:00:00 2001
 From: hookmanuk <matt@hookman.co.uk>
 Date: Thu, 29 Oct 2026 08:56:06 +0000
 Subject: [PATCH 2/2] Vulkan: multiview (view masks on framebuffers and
@@ -183,7 +183,7 @@ index ccafea9..462359f 100644
          RenderFramebufferDesc() = default;
  
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
-index a7e1ed8..11ca22d 100644
+index 0ed4778..82f34a5 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
 @@ -138,6 +138,21 @@ namespace plume {
@@ -245,7 +245,7 @@ index a7e1ed8..11ca22d 100644
  
          result = vkCreateRenderPass(device->vk, &passInfo, nullptr, &renderPass);
          if (result == VK_SUCCESS) {
-@@ -2712,6 +2732,7 @@ namespace plume {
+@@ -2714,6 +2734,7 @@ namespace plume {
  
          this->device = device;
          depthAttachmentReadOnly = desc.depthAttachmentReadOnly;
@@ -253,7 +253,7 @@ index a7e1ed8..11ca22d 100644
  
          VkResult res;
          std::vector<VkAttachmentDescription> attachments;
-@@ -2824,6 +2845,8 @@ namespace plume {
+@@ -2826,6 +2847,8 @@ namespace plume {
          passInfo.attachmentCount = uint32_t(attachments.size());
          passInfo.pSubpasses = &subpass;
          passInfo.subpassCount = 1;
@@ -262,7 +262,7 @@ index a7e1ed8..11ca22d 100644
  
          res = vkCreateRenderPass(device->vk, &passInfo, nullptr, &renderPass);
          if (res != VK_SUCCESS) {
-@@ -3510,12 +3533,16 @@ namespace plume {
+@@ -3512,12 +3535,16 @@ namespace plume {
              };
              VkImageCopy imageCopy = {};
              imageCopy.srcSubresource.aspectMask = planeAspect(srcTexture, srcLocation);
@@ -281,7 +281,7 @@ index a7e1ed8..11ca22d 100644
              imageCopy.dstSubresource.mipLevel = dstLocation.subresource.mipLevel;
              imageCopy.dstOffset.x = dstX;
              imageCopy.dstOffset.y = dstY;
-@@ -3572,11 +3599,13 @@ namespace plume {
+@@ -3574,11 +3601,13 @@ namespace plume {
          VkImageLayout dstLayout = toImageLayout(dst->textureLayout);
          VkImageCopy imageCopy = {};
          imageCopy.srcSubresource.aspectMask = toAspectFlags(src->desc.format, src->desc.flags);

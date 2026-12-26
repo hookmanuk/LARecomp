@@ -65,6 +65,8 @@ class DiagnosticsSettings final : public rex::SettingOwner {
   // only way to see a tune's live layout, so it stays.
   REX_SETTING(bool, tune_field_probe, false, "Log every tune field name as it registers.", rex::kDebugOnly);
 
+  REX_SETTING(i32, race_camera_test, 0, "Testing aid for the race camera watch. 1 = keep the next race start camera after its scene; 2 = treat the picture as a menu camera with the HUD off; 3 = switch the HUD form off 3 s into a race. 0 = off.", rex::kDebugOnly, rex::Range{0, 3});
+
   REX_SETTING(bool, ui_color_log, false, "Log every distinct Flash UI color (movie, draw site, ARGB, bound texture) "
     "with a running count, to measure the families ui_theme_* recolors.", rex::kDebugOnly);
 
@@ -72,6 +74,10 @@ class DiagnosticsSettings final : public rex::SettingOwner {
     "every cinematic warp ends the way the stuck ones do -- the transition finishes "
     "and reports it while the warper is not looking. With warp_transition_fix off "
     "this reproduces the stuck garage facade on demand.", rex::kDebugOnly);
+
+  REX_SETTING(int32_t, warp_wait_test, 0, "Testing aid: hold the loading wait before a warp's flight. 0 = off, 1 = the camera's "
+    "first move never ends, 2 = the time scale stays at 0.5, 3 = the race script's scene is never ready.",
+    rex::kDebugOnly);
 
   REX_SETTING(bool, warp_transition_trace, false, "Log every frame the warper spends waiting on a cinematic warp transition: the "
     "transition's time, duration, active flag and the frame delta.", rex::kDebugOnly);
@@ -97,10 +103,12 @@ constinit inline auto& mcla_traffic_probe_detail = g_diagnostics.mcla_traffic_pr
 constinit inline auto& mcla_traffic_probe_model = g_diagnostics.mcla_traffic_probe_model;
 constinit inline auto& mcla_traffic_probe_spawn = g_diagnostics.mcla_traffic_probe_spawn;
 constinit inline auto& photo_ui_trace = g_diagnostics.photo_ui_trace;
+constinit inline auto& race_camera_test = g_diagnostics.race_camera_test;
 constinit inline auto& tune_field_probe = g_diagnostics.tune_field_probe;
 constinit inline auto& ui_color_log = g_diagnostics.ui_color_log;
 constinit inline auto& warp_transition_test_miss = g_diagnostics.warp_transition_test_miss;
 constinit inline auto& warp_transition_trace = g_diagnostics.warp_transition_trace;
+constinit inline auto& warp_wait_test = g_diagnostics.warp_wait_test;
 constinit inline auto& mouse_drag_diag = g_diagnostics.mouse_drag_diag;
 
 }  // namespace larecomp::settings

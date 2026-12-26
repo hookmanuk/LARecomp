@@ -211,7 +211,7 @@ bool Patch_60FPS_Byte(PPCRegister& r11) {
     // Capture mode: gives the frame's present record the stamp its hand-over made (the update it shows, whether it is the take's).
     mc::cinematic::CaptureOnSwap();
     HoldUntimedSwap(timed);
-    mc::pacing::OnGuestSwap(timed);
+    mc::pacing::OnGuestSwap();
     mc::camtrace::OnGuestSwap(timed);
     if (larecomp::settings::real_frame_delta.Get()) {
         r11.u64 = 1; // Replaces the original value with 1 (li r11, 1)
@@ -233,7 +233,11 @@ static void EnforceFrameLimit(bool xell_paced) {
     // stale value is load-bearing; clearing it here keeps the invariant simple.
     static uint64_t next_us = 0;
 
-    if (xell_paced || mcla::vr::Running()) {  // VR fork: the headset paces the game (vr::PaceGameSwap)
+    // A replay lasts each update as long as its race did (frame_limit.h), so this limiter holds it
+    // even where XeLL paces the frames: XeLL is given no limit then.
+    const double replay_step = mc::pacing::ReplayStep();
+    // VR fork: the headset paces the game (vr::PaceGameSwap), a replay too.
+    if ((xell_paced && replay_step <= 0.0) || mcla::vr::Running()) {
         next_us = 0;
         return;
     }
@@ -258,12 +262,11 @@ static void EnforceFrameLimit(bool xell_paced) {
     }
 #endif
 #endif
-    if (limit <= 0) {
+    const double period_us = mc::pacing::UpdatePeriodUs(replay_step, limit);
+    if (period_us <= 0.0) {
         next_us = 0;
         return;
     }
-
-    const double period_us = 1000000.0 / static_cast<double>(limit);
 
     // One thread per call site: the callers bind to theirs (MCLAFrameDelta,
     // PaceAtSwap), so the deadline is only ever advanced from one place at a time.

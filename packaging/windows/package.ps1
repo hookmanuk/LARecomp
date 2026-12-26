@@ -2,7 +2,7 @@
 # Builds the Windows release: a folder and a zip with no game files in them. On first run the launcher asks for the
 # player's own disc image; setup\setup.ps1 extracts it and builds the game there.
 #
-#   .\packaging\windows\package.ps1 -Version 1.0.2-vr -Sdk C:\LAR-RXSDK\out\install\win-amd64 -Llvm C:\clang+llvm-23.1.7-x86_64-pc-windows-msvc
+#   .\packaging\windows\package.ps1 -Version 1.0.4-vr -Sdk C:\LAR-RXSDK\out\install\win-amd64 -Llvm C:\clang+llvm-23.1.7-x86_64-pc-windows-msvc
 #
 # Needs this repository built once (the OpenXR loader beside out\build\win-amd64-release\larecomp.exe, the pinned DirectX
 # shader compiler in its _deps) and the Visual Studio Build Tools for the launcher. The source in the release is what is in

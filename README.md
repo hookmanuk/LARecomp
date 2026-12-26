@@ -2,7 +2,7 @@
 
 **Play Midnight Club: Los Angeles in a PC VR headset**, from the driver's seat, in full stereo 3D with head tracking.
 
-This is a modified version of [LARecomp](https://github.com/mzzvxm/LARecomp). Each release has the number of the LARecomp release it is based on: 1.0.2-vr is LARecomp 1.0.2 with VR. It is not made or supported by the LARecomp team, so please don't report its problems to them.
+This is a modified version of [LARecomp](https://github.com/mzzvxm/LARecomp). Each release has the number of the LARecomp release it is based on: 1.0.4-vr is LARecomp 1.0.4 with VR. It is not made or supported by the LARecomp team, so please don't report its problems to them.
 
 ### What you need
 

@@ -9,7 +9,9 @@
 #pragma once
 
 #include <cstdint>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace mc::modloader::merge {
@@ -28,6 +30,19 @@ bool MergeStringTable(const Bytes* stock, const Bytes& under, const Bytes& over,
 // language 0). True when `out` holds the changed table. False when there is
 // nothing to fill, with `error` empty, or when the table does not parse.
 bool FillEmptyPortuguese(const Bytes& in, Bytes& out, std::string& error);
+
+// The key hashes a .strtbl has English text for (language 0). False, with
+// `error`, when the table does not parse.
+bool StringKeys(const Bytes& table, std::set<uint32_t>& hashes, std::string& error);
+
+// The hash a table stores a key under: the game's, of the lowercased key.
+uint32_t StringKeyHash(const std::string& key);
+
+// The English text of a key, empty when the table has none.
+std::u16string StringText(const Bytes& table, const std::string& key);
+
+// A .strtbl of its own with these keys, the same text in every language.
+Bytes BuildStringTable(const std::vector<std::pair<std::string, std::u16string>>& texts);
 
 // Union of two "sample { name X mod N ... }" lists: a sample of `over` replaces
 // the one of `under` with the same name and mod.
@@ -67,6 +82,17 @@ struct RimOrder {
 };
 RimOrder KeepRimOrder(const std::vector<std::string>& remembered,
                       const std::vector<std::string>& installed);
+
+// A car config a mod ships names its rim by position, counted in the catalog
+// its author had: the game's lists with the mod's own in their places. Kept
+// order (KeepRimOrder) and lists two mods share (AppendWheelEntries) move rims
+// in the catalog the player gets, and the same number then names another
+// mod's wheel. Returns where the rim at `index` of `native` is in `catalog`,
+// or kRimByName when `index` is past the end of `native` (the game's "the
+// car's own rim") or its name is in no installed list any more.
+constexpr uint32_t kRimByName = 0xFFFFFFFFu;
+uint32_t MoveRimIndex(const std::vector<std::string>& native,
+                      const std::vector<std::string>& catalog, uint32_t index);
 
 // The game's list of the texture dictionaries it may stream (resources/ui/
 // textures/streamables.xlist, one "folder\name " per line between "{" and
